@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       channel:
-        description: 'ID of a test channel the bot is in; report channels are refused'
+        description: 'ID of a test channel the bot is in, or of its private conversation with you; report channels are refused'
         type: string
         required: true
       config:

@@ -161,7 +161,11 @@ jobs:
 
 It refuses to run in a channel listed in `config`, or if it cannot read `config`.
 It deletes the messages, file and Canvas it made, and names anything it could not
-delete. Until then they are visible in the channel, so use one nobody relies on.
+delete. Until then they are visible in the channel, so use one nobody relies on. The
+bot's private conversation with you works too: its ID starts with `D`.
+
+Slack's history can lag behind a post by a moment. The run page says how long it took
+before the new message could be found.
 
 Failing to post a message or create a Canvas fails the run. Everything else is a
 warning. It tries five ways to show a Canvas card on a message:
