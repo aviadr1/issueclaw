@@ -27,6 +27,7 @@ from issueclaw.slack_files import SlackFiles, SlackRejected
 EVENT_TYPE = "slack_canary"
 READ_ATTEMPTS = 6
 READ_DELAY = 3
+ALREADY_GONE = ("message_not_found", "canvas_not_found", "file_not_found")
 EXPECTED = (
     httpx.HTTPError,
     click.ClickException,
@@ -125,6 +126,7 @@ class Canary:
 
     def shown(self, ts: str, file: str) -> str:
         """Where `file` appears on the message; Slack may need a few seconds."""
+        message = None
         for attempt in range(READ_ATTEMPTS):
             page = self.api(
                 "conversations.history",
@@ -137,14 +139,16 @@ class Canary:
                 },
             )
             message = next((m for m in page["messages"] if m["ts"] == ts), None)
-            if message is None:
-                raise RuntimeError("the message cannot be read back")
-            if any(item.get("id") == file for item in message.get("files", [])):
+            if message and any(
+                item.get("id") == file for item in message.get("files", [])
+            ):
                 return "shown as a file on the message"
-            if file in json.dumps(message.get("attachments", [])):
+            if message and file in json.dumps(message.get("attachments", [])):
                 return "shown as a link preview on the message"
             if attempt < READ_ATTEMPTS - 1:
                 time.sleep(READ_DELAY)
+        if message is None:
+            raise RuntimeError("the message cannot be read back")
         raise RuntimeError("Slack answered ok, but nothing appears on the message")
 
     def check_post(self) -> str:
@@ -152,9 +156,13 @@ class Canary:
         return "posted"
 
     def check_metadata(self) -> str:
-        if not self.mine():
-            raise RuntimeError("the message or its metadata is missing from history")
-        return "an earlier message is found by its key"
+        """Slack's history can lag behind a post by a moment; say by how much."""
+        for attempt in range(READ_ATTEMPTS):
+            if self.mine():
+                return f"found by its key {attempt * READ_DELAY} s after posting"
+            if attempt < READ_ATTEMPTS - 1:
+                time.sleep(READ_DELAY)
+        raise RuntimeError("the message or its metadata is missing from history")
 
     def check_repeat(self) -> str:
         if self.post("repeat") != self.post("repeat"):
@@ -269,7 +277,9 @@ class Canary:
             try:
                 return action()
             except EXPECTED as error:
-                left.append(f"{what} ({explain(error)})")
+                reason = explain(error)
+                if not reason.endswith(ALREADY_GONE):
+                    left.append(f"{what} ({reason})")
 
         messages = dict.fromkeys(self.messages)
         found = attempt("untracked messages", self.mine) or []
@@ -320,7 +330,7 @@ def refuse_report_channel(channel: str, config: Path) -> None:
 
     An unreadable configuration refuses too: without it we cannot know.
     """
-    if not re.fullmatch(r"[CG][A-Z0-9]{8,}", channel):
+    if not re.fullmatch(r"[CDG][A-Z0-9]{8,}", channel):
         raise ValueError("The test channel must be a channel ID, not a name")
     reports = json.loads(config.read_text(encoding="utf-8"))["reports"]
     if channel in {report["channel"] for report in reports}:

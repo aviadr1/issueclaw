@@ -187,6 +187,30 @@ def test_a_history_without_the_message_is_noticed(slack, run):
     assert "cannot be read back" in results["attach a file with chat.update"][1]
 
 
+def test_a_history_that_lags_behind_a_post_is_waited_for(slack, run):
+    def lagging(request, act):
+        request.reply({"ok": True, "messages": []})
+
+    slack.faults["conversations.history"].append(lagging)
+    _, results, _ = run()
+    assert results["find a message by its metadata"] == (
+        "works",
+        f"found by its key {slack_canary.READ_DELAY} s after posting",
+    )
+
+
+def test_a_message_that_is_already_gone_is_not_left_behind(slack, run):
+    slack.always["chat.delete"] = error("message_not_found")
+    _, results, _ = run()
+    assert results["clean up"] == ("works", "nothing left behind")
+
+
+def test_a_private_message_with_the_bot_can_be_the_test_channel(slack, run):
+    code, results, _ = run("D0PRIVATE1")
+    assert code == 0
+    assert results["clean up"][0] == "works"
+
+
 def test_a_share_that_reaches_no_message_does_not_count(slack, run):
     def silent(request, act):
         request.reply({"ok": True, "files": []})
