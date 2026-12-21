@@ -109,7 +109,8 @@ class Canary:
         while True:
             payload = {
                 "channel": self.slack.channel,
-                "oldest": str(self.started - 60),
+                # Slack answers ok with no messages at all to a seventh decimal.
+                "oldest": f"{self.started - 60:.6f}",
                 "limit": 200,
                 "include_all_metadata": True,
             }
@@ -156,7 +157,7 @@ class Canary:
         return "posted"
 
     def check_metadata(self) -> str:
-        """Slack's history can lag behind a post by a moment; say by how much."""
+        """Allow for a history that lags behind the post, and say by how much."""
         for attempt in range(READ_ATTEMPTS):
             if self.mine():
                 return f"found by its key {attempt * READ_DELAY} s after posting"

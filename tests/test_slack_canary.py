@@ -199,6 +199,15 @@ def test_a_history_that_lags_behind_a_post_is_waited_for(slack, run):
     )
 
 
+@pytest.mark.parametrize("started", [1797895682.9880793, 1797895682.0])
+def test_its_messages_are_found_whatever_the_clock_reads(
+    slack, run, monkeypatch, started
+):
+    """INVARIANT: the time sent to Slack never has more than six decimals."""
+    monkeypatch.setattr(slack_canary.time, "time", lambda: started)
+    assert run()[1]["find a message by its metadata"][0] == "works"
+
+
 def test_a_message_that_is_already_gone_is_not_left_behind(slack, run):
     slack.always["chat.delete"] = error("message_not_found")
     _, results, _ = run()

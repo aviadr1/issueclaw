@@ -192,6 +192,10 @@ class FakeSlack:
         return {"ok": True}
 
     def conversations_history(self, payload):
+        # Real Slack, tried on 2026-12-22: more than six decimals finds nothing.
+        if len(str(payload.get("oldest", "")).partition(".")[2]) > 6:
+            return {"ok": True, "messages": [], "response_metadata": {}}
+
         def included(ts):
             low, high = (
                 float(payload.get("oldest", 0)),
