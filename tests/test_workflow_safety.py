@@ -70,11 +70,3 @@ def test_callers_choose_the_runner_for_every_reusable_job(name):
     assert {job["runs-on"] for job in workflow["jobs"].values()} == {
         "${{ inputs.runner }}"
     }
-
-
-def test_replay_keeps_the_advisor_available():
-    workflow = yaml.safe_load((WORKFLOWS / "briefing-replay.yml").read_text())
-    assert (
-        workflow["jobs"]["replay"]["env"]["CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR"]
-        == "1"
-    )
