@@ -2,6 +2,7 @@
 
 from issueclaw.models import LinearProject, project_update_author
 from issueclaw.paths import entity_path, update_file_slug
+from issueclaw.record_errors import RecordError
 from issueclaw.render import render_project, render_project_update
 from issueclaw.sync_state import SyncState
 
@@ -11,7 +12,9 @@ def write_project(state: SyncState, project: LinearProject) -> None:
     # ownership checks apply to each child; a project is not its update's UUID.
     for update in project.project_updates:
         if not isinstance(update.get("id"), str) or not update["id"]:
-            raise ValueError("Project update identity is required")
+            raise RecordError(
+                "linear_incomplete_result", "Project update identity is required"
+            )
     state.write_entity(
         entity_path("project", slug=project.slug), project.id, render_project(project)
     )

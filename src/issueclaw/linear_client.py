@@ -7,6 +7,19 @@ from typing import Any
 
 import httpx
 
+from issueclaw.record_errors import RecordError
+
+
+def _readable(result: dict, field: str) -> dict:
+    """A null entity can mean deleted, moved or no permission: never infer which."""
+    entity = result["data"].get(field)
+    if not isinstance(entity, dict):
+        raise RecordError(
+            "linear_unreadable",
+            f"{field} not readable; absence is not a deletion receipt",
+        )
+    return entity
+
 
 class LinearClient:
     """Async client for the Linear GraphQL API."""
@@ -72,7 +85,21 @@ class LinearClient:
                 )
             result = response.json()
             if result.get("errors") or not isinstance(result.get("data"), dict):
-                raise ValueError("Linear returned an incomplete GraphQL result")
+                errors = result.get("errors") or []
+                # Reads the source message only to pick a fixed code; never re-raises it.
+                if any(
+                    str(e.get("message", "")).startswith("Entity not found")
+                    for e in errors
+                    if isinstance(e, dict)
+                ):
+                    raise RecordError(
+                        "linear_unreadable",
+                        "Entity not readable; absence is not a deletion receipt",
+                    )
+                raise RecordError(
+                    "linear_incomplete_result",
+                    "Linear returned an incomplete GraphQL result",
+                )
             return result
         if last_response is None:
             raise RuntimeError("No response received from Linear API")
@@ -107,22 +134,30 @@ class LinearClient:
                 data = data.get(key) if isinstance(data, dict) else None
 
             if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
-                raise ValueError("Incomplete Linear connection")
+                raise RecordError(
+                    "linear_incomplete_result", "Incomplete Linear connection"
+                )
 
             nodes = data.get("nodes", [])
             all_nodes.extend(nodes)
 
             page_info = data.get("pageInfo", {})
             if not isinstance(page_info.get("hasNextPage"), bool):
-                raise ValueError("Missing Linear pagination metadata")
+                raise RecordError(
+                    "linear_incomplete_result", "Missing Linear pagination metadata"
+                )
             if not page_info["hasNextPage"]:
                 return all_nodes
             cursor = page_info.get("endCursor")
             if not cursor or cursor in seen:
-                raise ValueError("Non-advancing Linear cursor")
+                raise RecordError(
+                    "linear_incomplete_result", "Non-advancing Linear cursor"
+                )
             seen.add(cursor)
 
-        raise ValueError("Linear pagination capacity exceeded")
+        raise RecordError(
+            "linear_incomplete_result", "Linear pagination capacity exceeded"
+        )
 
     async def fetch_teams(self) -> list[dict]:
         """Fetch all teams in the workspace."""
@@ -229,16 +264,18 @@ class LinearClient:
         }
         """
         result = await self._graphql(query, {"issueId": issue_id})
-        issue = result.get("data", {}).get("issue")
-        if not isinstance(issue, dict):
-            raise ValueError("Issue not readable; absence is not a deletion receipt")
+        issue = _readable(result, "issue")
         connection = issue.get("comments", {})
         info = connection.get("pageInfo", {})
         if not isinstance(info.get("hasNextPage"), bool):
-            raise ValueError("Missing issue comment pagination metadata")
+            raise RecordError(
+                "linear_incomplete_result", "Missing issue comment pagination metadata"
+            )
         if info["hasNextPage"]:
             if not info.get("endCursor"):
-                raise ValueError("Missing issue comment cursor")
+                raise RecordError(
+                    "linear_incomplete_result", "Missing issue comment cursor"
+                )
             connection["nodes"].extend(
                 await self.fetch_comments(issue_id, after=info["endCursor"])
             )
@@ -271,7 +308,7 @@ class LinearClient:
         }
         """
         result = await self._graphql(query, {"projectId": project_id})
-        project = result.get("data", {}).get("project", {})
+        project = _readable(result, "project")
         await self._complete_project_updates(project)
         return project
 
@@ -279,10 +316,14 @@ class LinearClient:
         connection = project.get("projectUpdates", {})
         info = connection.get("pageInfo", {})
         if not isinstance(info.get("hasNextPage"), bool):
-            raise ValueError("Missing project update pagination metadata")
+            raise RecordError(
+                "linear_incomplete_result", "Missing project update pagination metadata"
+            )
         if info["hasNextPage"]:
             if not info.get("endCursor"):
-                raise ValueError("Missing project update cursor")
+                raise RecordError(
+                    "linear_incomplete_result", "Missing project update cursor"
+                )
             query = """query ProjectUpdates($projectId: String!, $after: String) {
                 project(id: $projectId) {
                     projectUpdates(first: 100, after: $after) {
@@ -315,7 +356,7 @@ class LinearClient:
         }
         """
         result = await self._graphql(query, {"initiativeId": initiative_id})
-        return result.get("data", {}).get("initiative", {})
+        return _readable(result, "initiative")
 
     async def fetch_document(self, document_id: str) -> dict:
         """Fetch a single document by ID."""
@@ -331,7 +372,7 @@ class LinearClient:
         }
         """
         result = await self._graphql(query, {"documentId": document_id})
-        return result.get("data", {}).get("document", {})
+        return _readable(result, "document")
 
     async def fetch_comments(
         self, issue_id: str, *, after: str | None = None

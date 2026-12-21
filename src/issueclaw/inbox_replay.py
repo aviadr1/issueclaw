@@ -2,8 +2,9 @@
 
 import argparse
 import asyncio
+from collections import Counter
+from datetime import datetime, timezone
 import json
-import logging
 import os
 from pathlib import Path
 import subprocess
@@ -13,10 +14,20 @@ import httpx
 
 from issueclaw.entity_changes import apply_changes, checked_path, prepare_entity
 from issueclaw.inbox_contract import Batch, Outcome
+from issueclaw.inbox_failures import (
+    MAX_PARKED,
+    PARK_AFTER,
+    Failure,
+    is_source_outage,
+    reason_code,
+)
 
 CHECKPOINT = ".sync/inbox-checkpoint.json"
 PUBLICATION_RESERVE_SECONDS = 60
-logger = logging.getLogger(__name__)
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class InboxClient:
@@ -69,6 +80,24 @@ def git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def label(key: str) -> str:
+    """`Issue <id>`: enough to find the record, with none of its content."""
+    return " ".join(key.split("/")[1:])
+
+
+def read_failures(checkpoint: dict) -> dict[str, Failure]:
+    """Known failures, minus any that a receipt shows were published since."""
+    failures = {
+        key: Failure.model_validate(value)
+        for key, value in checkpoint.get("failures", {}).items()
+    }
+    return {
+        key: failure
+        for key, failure in failures.items()
+        if checkpoint["receipts"].get(key, 0) < failure.generation
+    }
+
+
 def drain(
     inbox, repo: Path, api_key: str, *, deadline: float | None = None
 ) -> list[Outcome] | None:
@@ -100,10 +129,11 @@ def drain(
             "Inbox stream/format changed; explicit reconciliation required"
         )
     receipts = checkpoint["receipts"]
-    changed = False
+    failures = read_failures(checkpoint)
+    published = remembered = False
 
     async def prepare_and_apply() -> list[Outcome]:
-        nonlocal changed
+        nonlocal published, remembered
         outcomes = []
         preparation_deadline = time.monotonic() + 120
         if deadline is not None:
@@ -113,6 +143,14 @@ def drain(
         for item in batch.items:
             if receipts.get(item.key, 0) >= item.generation:
                 outcomes.append(Outcome(key=item.key, success=True))
+                continue
+            known = failures.get(item.key)
+            if known and known.rests(item.generation, utc_now()):
+                outcomes.append(
+                    Outcome(
+                        key=item.key, success=False, reason=known.reason, parked=True
+                    )
+                )
                 continue
             remaining = preparation_deadline - time.monotonic()
             if remaining <= 0:
@@ -130,27 +168,128 @@ def drain(
                     isinstance(error, TimeoutError)
                     and time.monotonic() >= preparation_deadline
                 )
-                if not deferred:
-                    logger.error("Entity preparation failed (%s)", type(error).__name__)
-                outcomes.append(Outcome(key=item.key, success=False, deferred=deferred))
+                if deferred:
+                    outcomes.append(Outcome(key=item.key, success=False, deferred=True))
+                    continue
+                reason, parked, attempt = reason_code(error), False, "source outage"
+                if not is_source_outage(error):
+                    failure = Failure.after(known, item.generation, reason, utc_now())
+                    failures[item.key] = failure
+                    remembered = True
+                    parked = failure.parked
+                    attempt = f"attempt {failure.attempts}, parks at {PARK_AFTER}"
+                if not parked:
+                    print(f"::error::{label(item.key)} failed: {reason} ({attempt})")
+                outcomes.append(
+                    Outcome(key=item.key, success=False, reason=reason, parked=parked)
+                )
                 continue
             apply_changes(repo, changes)  # disk failure is publication-fatal
             receipts[item.key] = item.generation
-            changed = True
+            failures.pop(item.key, None)
+            published = True
             outcomes.append(Outcome(key=item.key, success=True))
         return outcomes
 
     outcomes = asyncio.run(prepare_and_apply())
-    if changed:
+    if published or remembered:
+        # Runtimes that predate this key keep it untouched, so rollback is safe.
+        checkpoint["failures"] = {
+            key: failure.model_dump(mode="json") for key, failure in failures.items()
+        }
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         checkpoint_path.write_text(json.dumps(checkpoint, sort_keys=True) + "\n")
         git(repo, "add", "-A", "--", ".sync")
         if (repo / "linear").exists() or git(repo, "ls-files", "linear"):
             git(repo, "add", "-A", "--", "linear")
-        git(repo, "commit", "-m", "sync: reconcile inbox entity generations")
+        message = (
+            "sync: reconcile inbox entity generations"
+            if published
+            else "sync: record inbox replay failures"
+        )
+        git(repo, "commit", "-m", message)
         git(repo, "push", "origin", "HEAD:main")
     inbox.ack(batch.token, outcomes)
     return outcomes
+
+
+def report(inbox, repo: Path, outcomes: dict[str, Outcome]) -> bool:
+    """Say what is still pending and why. Returns whether the run may be green."""
+    totals = Counter(
+        "acknowledged"
+        if outcome.success
+        else "deferred"
+        if outcome.deferred
+        else "parked"
+        if outcome.parked
+        else "failed"
+        for outcome in outcomes.values()
+    )
+    pending = not_attempted = None
+    try:
+        pending = inbox.post("status")["pending"]
+    except (httpx.HTTPError, KeyError, ValueError):
+        # Work is already published and ACKed; only this report is incomplete.
+        print("::warning::Inbox status is unavailable; pending work is unknown")
+    else:
+        unfinished = sum(not outcome.success for outcome in outcomes.values())
+        not_attempted = max(0, pending - unfinished)
+    print(
+        json.dumps(
+            {
+                "replay_outcomes": {
+                    name: totals[name]
+                    for name in ("acknowledged", "deferred", "failed", "parked")
+                },
+                "still_pending": pending,
+                "not_attempted": not_attempted,
+            },
+            sort_keys=True,
+        )
+    )
+
+    path = checked_path(repo, CHECKPOINT)
+    failures = read_failures(json.loads(path.read_text())) if path.exists() else {}
+    parked = {key: failure for key, failure in failures.items() if failure.parked}
+    if not_attempted:
+        # Known failures back off to the next hour, so a run in between sees none.
+        print(
+            f"::warning::{not_attempted} pending record(s) were not attempted "
+            "in this run; they are waiting for their retry or arrived since"
+        )
+    for key, failure in parked.items():
+        print(
+            f"::warning::{label(key)} is parked: {failure.reason}, "
+            f"{failure.attempts} attempts since {failure.first_failed_at:%Y-%m-%d}. "
+            "It is not synced; retried daily and when it changes"
+        )
+    if len(parked) > MAX_PARKED:
+        print(
+            f"::error::{len(parked)} records are parked; this many means a shared cause"
+        )
+
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        lines = [
+            "### Inbox replay",
+            f"{totals['acknowledged']} synced, {totals['failed']} failed, "
+            f"{totals['parked']} parked, {totals['deferred']} out of time. "
+            f"{'Unknown' if pending is None else pending} pending record(s) left, "
+            f"{'unknown' if not_attempted is None else not_attempted} not attempted.",
+        ]
+        rows = {
+            key: (outcome.reason, "failed")
+            for key, outcome in outcomes.items()
+            if outcome.reason and not outcome.parked
+        }
+        for key, failure in failures.items():
+            state = "parked" if failure.parked else "failing"
+            rows[key] = (failure.reason, f"{state}, {failure.attempts} attempts")
+        if rows:
+            lines += ["", "| Record | Reason | State |", "| --- | --- | --- |"]
+            lines += [f"| {label(k)} | `{r}` | {s} |" for k, (r, s) in rows.items()]
+        with open(summary, "a") as handle:
+            handle.write("\n".join(lines) + "\n")
+    return not totals["failed"] and len(parked) <= MAX_PARKED
 
 
 def main() -> None:
@@ -164,27 +303,18 @@ def main() -> None:
         # for publishing prepared receipts and ACK; never grant a fresh budget.
         remaining = float(job_deadline) - time.time() - PUBLICATION_RESERVE_SECONDS
         deadline = min(deadline, time.monotonic() + remaining)
-    totals = {"acknowledged": 0, "deferred": 0, "failed": 0}
+    outcomes: dict[str, Outcome] = {}
     for _ in range(10):
         if time.monotonic() >= deadline:
             break
-        outcomes = drain(
+        batch = drain(
             inbox, args.repo_dir, os.environ["LINEAR_API_KEY"], deadline=deadline
         )
-        if outcomes is None:
+        if batch is None:
             break
-        for outcome in outcomes:
-            category = (
-                "acknowledged"
-                if outcome.success
-                else "deferred"
-                if outcome.deferred
-                else "failed"
-            )
-            totals[category] += 1
-    print(json.dumps({"replay_outcomes": totals}, sort_keys=True))
-    if totals["failed"]:
-        raise SystemExit("Some entities remain pending; inspect inbox status")
+        outcomes.update({outcome.key: outcome for outcome in batch})
+    if not report(inbox, args.repo_dir, outcomes):
+        raise SystemExit("Some records failed to sync; see the errors above")
 
 
 if __name__ == "__main__":

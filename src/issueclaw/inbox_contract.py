@@ -48,6 +48,9 @@ class Outcome(BaseModel):
     key: str
     success: bool
     deferred: bool = Field(default=False, strict=True)
+    # Local reporting only. The Worker sees parked work as unfinished, which it is.
+    reason: str | None = Field(default=None, exclude=True)
+    parked: bool = Field(default=False, exclude=True)
 
     @model_validator(mode="after")
     def exclusive_outcome(self):

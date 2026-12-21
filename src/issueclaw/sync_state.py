@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from uuid import UUID
+
+import yaml
+
+from issueclaw.record_errors import RecordError
 
 
-class IdentityConflict(ValueError):
+class IdentityConflict(RecordError):
     """Historical copies disagree; automatic refresh cannot choose a winner."""
+
+
+def _declared_id(path: Path) -> str | None:
+    """The record a mirrored file names in its own front matter, if any."""
+    try:
+        opening, front_matter, _ = path.read_text(encoding="utf-8").split("---\n", 2)
+        declared = yaml.safe_load(front_matter)["id"] if not opening else None
+        return declared if str(UUID(declared)) == declared else None
+    except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError):
+        return None
 
 
 class SyncState:
@@ -55,7 +71,7 @@ class SyncState:
         """Add a file path <-> UUID mapping."""
         owner = self.get_uuid(path)
         if owner is not None and owner != uuid:
-            raise ValueError("Mirror path belongs to another entity")
+            raise RecordError("path_taken", "Mirror path belongs to another entity")
         self._path_to_uuid[path] = uuid
         self._uuid_to_path[uuid] = path
 
@@ -76,12 +92,34 @@ class SyncState:
         """Mapped paths, without exposing the mutable identity registry."""
         return list(self._path_to_uuid)
 
+    def restore_lost_mappings(self) -> dict[str, str]:
+        """Re-adopt mirrored files whose id-map entry another writer dropped.
+
+        A rendered file names its record, so the file itself proves ownership.
+        Ambiguity is left alone: a record that is still mapped elsewhere, or that
+        several unmapped files claim, needs an explicit decision.
+        """
+        claims: dict[str, list[str]] = {}
+        for directory, _, names in os.walk(self._repo_root / "linear"):
+            base = Path(directory).relative_to(self._repo_root).as_posix()
+            for name in names:
+                relative = f"{base}/{name}"
+                if not name.endswith(".md") or relative in self._path_to_uuid:
+                    continue
+                uuid = _declared_id(self._mirror_path(relative))
+                if uuid and uuid not in self._uuid_to_path:
+                    claims.setdefault(uuid, []).append(relative)
+        restored = {paths[0]: u for u, paths in claims.items() if len(paths) == 1}
+        for relative, uuid in restored.items():
+            self.add_mapping(relative, uuid)
+        return restored
+
     def _mirror_path(self, relative: str) -> Path:
         path = self._repo_root / relative
         if not relative.startswith("linear/") or not path.resolve().is_relative_to(
             self._repo_root.resolve()
         ):
-            raise ValueError("Entity path escapes the mirror")
+            raise RecordError("unsafe_path", "Entity path escapes the mirror")
         return path
 
     def remove_entity(self, uuid: str) -> None:
@@ -104,7 +142,7 @@ class SyncState:
             c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
             for c in uuid
         ):
-            raise ValueError("Invalid identity for filename")
+            raise RecordError("unsafe_path", "Invalid identity for filename")
         fallback = path.with_name(f"{path.stem}-{uuid}{path.suffix}").as_posix()
         owner = self.get_uuid(relative)
         if self.get_uuid(fallback) == uuid or (owner is not None and owner != uuid):
@@ -120,9 +158,12 @@ class SyncState:
         target = self._mirror_path(relative)
         owner = self.get_uuid(relative)
         if owner is not None and owner != uuid:
-            raise ValueError("Mirror path belongs to another entity")
+            raise RecordError("path_taken", "Mirror path belongs to another entity")
         if owner is None and target.exists():
-            raise ValueError("Refusing to overwrite an unmapped mirror file")
+            raise RecordError(
+                "unmapped_file_in_the_way",
+                "Refusing to overwrite an unmapped mirror file",
+            )
         paths = [(p, self._mirror_path(p)) for p in self.get_paths(uuid)]
         self.validate_aliases(uuid)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -142,7 +183,8 @@ class SyncState:
         }
         if len(snapshots) > 1:
             raise IdentityConflict(
-                "Conflicting identity aliases require explicit resolution"
+                "conflicting_copies",
+                "Conflicting identity aliases require explicit resolution",
             )
 
     def get_uuid(self, path: str) -> str | None:
