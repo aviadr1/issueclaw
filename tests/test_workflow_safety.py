@@ -45,3 +45,36 @@ def test_reusable_queue_sweep_pushes_only_when_queue_files_exist():
     assert 'echo "has_queue=true"' in text
     assert "if: steps.queue.outputs.has_queue == 'true'" in text
     assert "run: issueclaw push" in text
+
+
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+RUNNER_WORKFLOWS = [
+    "attach-briefing-video.yml",
+    "briefing-replay.yml",
+    "push.yml",
+    "queue-sweep.yml",
+    "sync.yml",
+    "webhook.yml",
+]
+
+
+@pytest.mark.parametrize("name", RUNNER_WORKFLOWS)
+def test_callers_choose_the_runner_for_every_reusable_job(name):
+    """A caller pays for these jobs, so none may ignore its runner choice."""
+    workflow = yaml.safe_load((WORKFLOWS / name).read_text())
+    # YAML 1.1 reads the unquoted `on` key as True.
+    runner = workflow[True]["workflow_call"]["inputs"]["runner"]
+    assert runner["type"] == "string"
+    assert runner["default"] == "ubuntu-24.04"
+    assert not runner.get("required", False)
+    assert {job["runs-on"] for job in workflow["jobs"].values()} == {
+        "${{ inputs.runner }}"
+    }
+
+
+def test_replay_keeps_the_advisor_available():
+    workflow = yaml.safe_load((WORKFLOWS / "briefing-replay.yml").read_text())
+    assert (
+        workflow["jobs"]["replay"]["env"]["CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR"]
+        == "1"
+    )

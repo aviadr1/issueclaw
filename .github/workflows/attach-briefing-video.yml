@@ -3,6 +3,11 @@ name: Attach a recovered briefing video (reusable)
 on:
   workflow_call:
     inputs:
+      runner:
+        description: 'Runner label for this job (any label the calling repository can use)'
+        required: false
+        type: string
+        default: ubuntu-24.04
       config:
         type: string
         required: true
@@ -33,7 +38,7 @@ permissions:
 
 jobs:
   attach:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
