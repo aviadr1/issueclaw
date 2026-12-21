@@ -1572,6 +1572,9 @@ def generate(out, prompt, revision_notes=""):
                             lessons.MODEL,
                             "--advisor",
                             lessons.ADVISOR,
+                            # Sonnet's default today; named so a new default can't drift.
+                            "--effort",
+                            "medium",
                             "--output-format",
                             "stream-json",
                             "--verbose",

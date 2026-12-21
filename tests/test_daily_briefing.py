@@ -1,3 +1,5 @@
+import json
+import subprocess
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -117,33 +119,28 @@ def test_collect_includes_old_open_drafts_and_reviewer_identity(monkeypatch, tmp
     assert rows[0]["waiting"]["reason"] == "inactive_four_days"
 
 
-def test_publish_resumes_thread_without_reposting_completed_messages():
-    state = {"messages": {}, "last_cutoff": None}
-    saved = []
+def test_failed_reply_neither_loses_the_day_nor_repeats_the_message():
+    state = {"messages": {}, "last_cutoff": None, "pending": {"run_id": "1"}}
 
     class Slack:
         def __init__(self):
             self.sent = []
 
-        def find(self, key):
-            return None
-
         def post(self, text, key, thread):
-            self.sent.append((text, key, thread))
-            if text == "reply" and len(self.sent) == 2:
+            self.sent.append((text, thread))
+            if text == "reply":
                 raise daily.SlackRejected("outage")
             return str(len(self.sent))
 
-    slack = Slack()
-    messages = [("01.md", "top"), ("02.md", "reply")]
-    with pytest.raises(RuntimeError):
-        daily.publish(messages, state, "cutoff", slack, lambda s: saved.append(dict(s)))
-    assert state["last_cutoff"] is None
-    assert state["messages"]["cutoff/01.md"]["ts"] == "1"
-    daily.publish(messages, state, "cutoff", slack, lambda s: saved.append(dict(s)))
-    assert [x[0] for x in slack.sent] == ["top", "reply", "reply"]
-    assert slack.sent[-1][2] == "1"
-    assert state["last_cutoff"] == "cutoff"
+    slack, cutoff = Slack(), "2026-10-02T05:00:00+00:00"
+    messages = [("01.md", "top"), ("02.md", "reply"), ("03.md", "last")]
+    assert daily.publish(messages, state, cutoff, slack, lambda s: None) == [
+        "inventory_replies"
+    ]
+    assert slack.sent == [("top", None), ("reply", "1"), ("last", "1")]
+    assert state["last_cutoff"] == cutoff and "pending" not in state
+    assert daily.publish(messages, state, cutoff, slack, lambda s: None) == []
+    assert len(slack.sent) == 3
 
 
 def test_publish_recovers_acceptance_before_checkpoint():
@@ -163,10 +160,8 @@ def test_publish_recovers_acceptance_before_checkpoint():
     assert state["messages"]["cutoff/01.md"]["ts"] == "123"
 
 
-def test_uncertain_reply_is_never_blindly_reposted():
-    state = {
-        "messages": {"cutoff/01.md": {"ts": "1"}, "cutoff/02.md": {"intent": True}}
-    }
+def test_uncertain_message_is_never_blindly_reposted():
+    state = {"messages": {"cutoff/01.md": {"intent": True}}}
 
     class Slack:
         def find(self, key):
@@ -175,14 +170,11 @@ def test_uncertain_reply_is_never_blindly_reposted():
         def post(self, *args):
             pytest.fail("must not duplicate an uncertain message")
 
-    with pytest.raises(RuntimeError, match="Uncertain Slack delivery"):
-        daily.publish(
-            [("01.md", "top"), ("02.md", "reply")],
-            state,
-            "cutoff",
-            Slack(),
-            lambda s: None,
-        )
+    with pytest.raises(
+        daily.BriefingFailure, match="Uncertain Slack delivery"
+    ) as failed:
+        daily.publish([("01.md", "top")], state, "cutoff", Slack(), lambda s: None)
+    assert failed.value.category == "slack"
     assert state.get("last_cutoff") is None
 
 
@@ -296,6 +288,7 @@ def test_prepare_audits_daily_merges_carryover_and_changed_done_tickets(
         out,
         {},
         datetime(2026, 10, 2, 6, tzinfo=timezone.utc),
+        save=lambda s: pytest.fail("no draft to abandon"),
     )
     assert len(json.loads((out / "inventory.json").read_text())) == 2
     ci = json.loads((out / "ci.json").read_text())
@@ -670,15 +663,170 @@ def test_generation_repairs_validation_failure_without_recollecting(
     assert daily.validate_output(tmp_path)[0][1] == "No new work. Review carry-over."
 
 
-def test_generation_stops_after_two_failed_revisions(monkeypatch, tmp_path):
+def test_editorial_limits_never_reject_a_draft_after_its_revisions(
+    monkeypatch, tmp_path, capsys
+):
     prompt = prepared_draft(tmp_path)
     calls = []
     monkeypatch.setattr(
         daily.subprocess, "run", lambda args, **kwargs: calls.append(args)
     )
-    with pytest.raises(RuntimeError, match="exceeds 550 words"):
-        daily.generate(tmp_path, prompt)
+    daily.generate(tmp_path, prompt)
     assert len(calls) == 2
+    assert "::warning::Published despite an editorial rule" in capsys.readouterr().out
+    assert len(daily.validate_output(tmp_path)[0][1].split()) == 551
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [("coverage.json", '[{"pr": "x#1"}]'), ("review-learning.json", "[]")],
+)
+def test_evidence_problems_still_reject_a_draft_after_its_revisions(
+    monkeypatch, tmp_path, name, value
+):
+    prompt = prepared_draft(tmp_path)
+    (tmp_path / "messages/01-toplevel.md").write_text("Short.")
+    (tmp_path / name).write_text(value)
+    calls = []
+    monkeypatch.setattr(
+        daily.subprocess, "run", lambda args, **kwargs: calls.append(args)
+    )
+    with pytest.raises(daily.BriefingFailure) as failed:
+        daily.generate(tmp_path, prompt)
+    assert failed.value.category == "draft_rejected"
+    assert len(calls) == 2
+
+
+USAGE_LIMIT = (
+    "API Error: 400 You have reached your specified API usage limits. "
+    "You will regain access on 2026-11-01 at 00:00 UTC."
+)
+
+
+def failing_cli(calls, *lines, times=99, succeed=lambda: None):
+    """A CLI that writes `lines` to its log and exits 1 for its first `times` runs."""
+
+    def run(args, **kwargs):
+        calls.append(args)
+        if len(calls) > times:
+            return succeed()
+        kwargs["stdout"].write("\n".join(lines) + "\n")
+        raise subprocess.CalledProcessError(1, args)
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": True,
+            "result": USAGE_LIMIT,
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "model": "<synthetic>",
+                "content": [{"type": "text", "text": USAGE_LIMIT}],
+            },
+        },
+    ],
+)
+def test_usage_limit_fails_once_with_one_line_that_never_quotes_the_prompt(
+    monkeypatch, tmp_path, event
+):
+    prompt = prepared_draft(tmp_path)
+    (tmp_path / "messages/01-toplevel.md").unlink()
+    calls = []
+    monkeypatch.setattr(
+        daily.subprocess, "run", failing_cli(calls, "[]", json.dumps(event))
+    )
+    with pytest.raises(daily.BriefingFailure) as failed:
+        daily.generate(tmp_path, prompt)
+    assert failed.value.category == "ai_usage_limit"
+    assert str(failed.value) == "The AI usage limit was reached: " + USAGE_LIMIT
+    assert len(calls) == 1
+
+
+def test_quoted_evidence_about_usage_limits_is_not_our_usage_limit(
+    monkeypatch, tmp_path
+):
+    prompt = prepared_draft(tmp_path)
+    (tmp_path / "messages/01-toplevel.md").unlink()
+    quoted = {"type": "user", "message": {"content": USAGE_LIMIT}}
+    calls = []
+    monkeypatch.setattr(
+        daily.subprocess,
+        "run",
+        failing_cli(
+            calls,
+            json.dumps(quoted),
+            json.dumps({"type": "result", "result": "API Error: 529 Overloaded"}),
+        ),
+    )
+    with pytest.raises(daily.BriefingFailure, match="529 Overloaded") as failed:
+        daily.generate(tmp_path, prompt)
+    assert failed.value.category == "ai_error"
+    assert len(calls) == 2
+
+
+def test_permanent_model_error_is_not_retried(monkeypatch, tmp_path):
+    prompt = prepared_draft(tmp_path)
+    (tmp_path / "messages/01-toplevel.md").unlink()
+    calls = []
+    monkeypatch.setattr(
+        daily.subprocess, "run", failing_cli(calls, "API Error: 401 Invalid key")
+    )
+    with pytest.raises(daily.BriefingFailure, match="401 Invalid key"):
+        daily.generate(tmp_path, prompt)
+    assert len(calls) == 1
+
+
+def test_one_transient_model_failure_is_retried_and_its_receipt_kept(
+    monkeypatch, tmp_path
+):
+    prompt = prepared_draft(tmp_path)
+    top = tmp_path / "messages/01-toplevel.md"
+    top.unlink()
+    calls = []
+    monkeypatch.setattr(
+        daily.subprocess,
+        "run",
+        failing_cli(
+            calls,
+            json.dumps({"type": "result", "result": "Overloaded", "total_cost_usd": 2}),
+            times=1,
+            succeed=lambda: top.write_text("No new work."),
+        ),
+    )
+    daily.generate(tmp_path, prompt)
+    assert len(calls) == 2
+    metrics = json.loads((tmp_path / "generation-metrics.json").read_text())
+    assert [row["log"] for row in metrics["invocations"]] == [
+        "generation-failed.log",
+        "generation.log",
+    ]
+    assert metrics["known_cost_subtotal_usd"] == 2
+
+
+@pytest.mark.parametrize("defect", ["editorial", "evidence"])
+def test_losing_the_model_during_revision_keeps_only_a_publishable_draft(
+    monkeypatch, tmp_path, defect
+):
+    prompt = prepared_draft(tmp_path)
+    if defect == "evidence":
+        (tmp_path / "coverage.md").write_text("")
+    calls = []
+    monkeypatch.setattr(daily.subprocess, "run", failing_cli(calls, USAGE_LIMIT))
+    if defect == "editorial":
+        daily.generate(tmp_path, prompt)
+    else:
+        with pytest.raises(daily.BriefingFailure) as failed:
+            daily.generate(tmp_path, prompt)
+        assert failed.value.category == "ai_usage_limit"
+    assert len(calls) == 1
 
 
 def test_text_generation_passes_tracing_and_keeps_cost_receipts(monkeypatch, tmp_path):
@@ -698,6 +846,13 @@ def test_text_generation_passes_tracing_and_keeps_cost_receipts(monkeypatch, tmp
 
     def claude(args, **kwargs):
         assert args[-2:] == ["--session-id", "new"]
+        for option, value in {
+            "--model": "claude-sonnet-5-6",
+            "--advisor": "claude-opus-5-6",
+            "--effort": "medium",
+        }.items():
+            assert args[args.index(option) + 1] == value
+        assert kwargs["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "claude-haiku-5-5"
         assert kwargs["env"]["TRACE_TEST"] == "enabled"
         kwargs["stdout"].write('{"type":"result","total_cost_usd":0.5}\n')
         (tmp_path / "messages/01-toplevel.md").write_text("No new work.")
@@ -713,10 +868,19 @@ def test_text_generation_passes_tracing_and_keeps_cost_receipts(monkeypatch, tmp
     )
 
 
-def test_failed_text_call_keeps_unknown_cost(monkeypatch, tmp_path):
-    import json
-    import subprocess
+def test_advisor_opt_in_reaches_the_text_generator(monkeypatch, tmp_path):
+    """The CLI drops its advisor unless this variable survives to the subprocess."""
+    prompt = prepared_draft(tmp_path)
+    monkeypatch.setenv("CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR", "1")
+    seen = []
+    monkeypatch.setattr(daily.subprocess, "run", lambda args, **kw: seen.append(kw))
+    daily.generate(tmp_path, prompt)
+    assert seen and all(
+        kw["env"]["CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR"] == "1" for kw in seen
+    )
 
+
+def test_failed_text_call_keeps_unknown_cost(monkeypatch, tmp_path):
     prompt = prepared_draft(tmp_path)
 
     def failed(*args, **kwargs):
@@ -724,7 +888,8 @@ def test_failed_text_call_keeps_unknown_cost(monkeypatch, tmp_path):
         raise subprocess.CalledProcessError(1, "claude")
 
     monkeypatch.setattr(daily.subprocess, "run", failed)
-    with pytest.raises(subprocess.CalledProcessError):
+    (tmp_path / "messages/01-toplevel.md").unlink()
+    with pytest.raises(daily.BriefingFailure, match="partial stream"):
         daily.generate(tmp_path, prompt)
     metrics = json.loads((tmp_path / "generation-metrics.json").read_text())
     assert metrics["reported_cost_usd"] is None
@@ -860,20 +1025,30 @@ def test_title_summary_keeps_every_title_even_when_the_list_exceeds_180_words(tm
 
 
 @pytest.mark.parametrize("section", ["Waiting on people", "Active work", "CI"])
-def test_title_summary_rejects_section_labels_without_concrete_subitems(section):
-    with pytest.raises(RuntimeError, match="needs concrete subheadings"):
-        daily.canvas_title_summary(
-            f"## {section}\nProse details.\n## Learning\n### Catch slow queries",
-            "Briefing",
-            "Open the Canvas for the details.",
-        )
+def test_section_labels_without_subitems_are_reported_and_kept(section):
+    problems = []
+    text = daily.canvas_title_summary(
+        f"## {section}\nProse details.\n## Learning\n### Catch slow queries",
+        "Briefing",
+        "Open the Canvas for the details.",
+        None,
+        problems,
+    )
+    assert len(problems) == 1 and "needs concrete subheadings" in problems[0]
+    assert f"- {section}\n- Catch slow queries" in text
 
 
 @pytest.mark.parametrize(
     "invitation",
-    ["", "First paragraph\nSecond paragraph", "word " * 26, " Same invitation. "],
+    [
+        "",
+        "First paragraph\nSecond paragraph",
+        "word " * 26,
+        " Same invitation. ",
+        "[x](y)",
+    ],
 )
-def test_title_summary_rejects_missing_long_multiline_or_repeated_invitation(
+def test_unusable_invitation_is_replaced_once_the_model_cannot_fix_it(
     tmp_path, invitation
 ):
     import json
@@ -888,7 +1063,9 @@ def test_title_summary_rejects_missing_long_multiline_or_repeated_invitation(
     (tmp_path / "report.md").write_text("## CI\nTests passed.")
     (tmp_path / "canvas-invitation.md").write_text(invitation)
     with pytest.raises(RuntimeError, match="Canvas invitation"):
-        daily.validate_output(tmp_path)
+        daily.validate_output(tmp_path, strict=True)
+    text = daily.validate_output(tmp_path)[0][1]
+    assert text.endswith("\n\n" + daily.DEFAULT_INVITATION)
 
 
 def test_completed_delivery_records_invitation_for_the_next_briefing():
@@ -990,25 +1167,56 @@ def test_action_summary_keeps_full_canvas_and_researched_learning_separate(tmp_p
             "needs_attention and for_awareness",
         ),
         ({"needs_attention": "Review this", "for_awareness": []}, "array"),
-        ({"needs_attention": ["review"] * 9, "for_awareness": []}, "at most 8"),
-        ({"needs_attention": [], "for_awareness": ["news"] * 4}, "at most 3"),
-        (
-            {"needs_attention": ["review\n## Learning"], "for_awareness": []},
-            "single-line",
-        ),
-        ({"needs_attention": [None], "for_awareness": []}, "single-line"),
-        ({"needs_attention": [" "], "for_awareness": []}, "single-line"),
-        ({"needs_attention": ["word " * 301], "for_awareness": []}, "300 words"),
+        ({"needs_attention": [None], "for_awareness": []}, "array"),
     ],
 )
-def test_action_summary_rejects_unpublishable_drafts(summary, error):
+def test_action_summary_rejects_malformed_drafts(summary, error):
     with pytest.raises(RuntimeError, match=error):
-        daily.canvas_action_summary(summary, "Briefing")
+        daily.canvas_action_summary(summary, "Briefing", [])
+
+
+@pytest.mark.parametrize(
+    "summary, problem, kept, dropped",
+    [
+        (
+            {"needs_attention": [f"act {i}" for i in range(9)], "for_awareness": []},
+            "at most 8",
+            [f"- act {i}" for i in range(9)],
+            [],
+        ),
+        (
+            {"needs_attention": [], "for_awareness": [f"news {i}" for i in range(4)]},
+            "at most 3",
+            ["- news 2"],
+            ["news 3"],
+        ),
+        (
+            {"needs_attention": ["review\n## Learning", " "], "for_awareness": []},
+            "single-line",
+            ["- review ## Learning\n"],
+            ["- \n"],
+        ),
+        (
+            {"needs_attention": ["word " * 301], "for_awareness": []},
+            "300 words",
+            ["word word"],
+            [],
+        ),
+    ],
+)
+def test_action_summary_reports_excess_without_losing_an_action(
+    summary, problem, kept, dropped
+):
+    problems = []
+    text = daily.canvas_action_summary(summary, "Briefing", problems)
+    assert any(problem in found for found in problems)
+    assert all(line in text for line in kept)
+    assert not any(line in text for line in dropped)
 
 
 def test_action_summary_quiet_day_does_not_invent_work():
     text = daily.canvas_action_summary(
-        {"needs_attention": [], "for_awareness": []}, "Briefing"
+        {"needs_attention": [], "for_awareness": []}, "Briefing", []
     )
     assert "No verified actions needed." in text
     assert "No material changes in this window." in text
@@ -1072,15 +1280,13 @@ def test_action_repair_stops_after_two_revisions_and_keeps_draft_and_errors(
     monkeypatch.setattr(
         daily.subprocess, "run", lambda args, **kwargs: calls.append(args)
     )
-    with pytest.raises(RuntimeError, match="at most 8"):
-        daily.generate(tmp_path, prompt)
+    daily.generate(tmp_path, prompt)
     assert len(calls) == 2
     assert (tmp_path / "slack-summary.json").read_bytes() == original
-    assert (tmp_path / "inventory.json").exists()
-    assert (tmp_path / "report.md").exists()
     for attempt in (1, 2):
         assert "at most 8" in (tmp_path / f"revision-{attempt}.txt").read_text()
         assert (tmp_path / f"revision-{attempt}.log").exists()
+    assert daily.validate_output(tmp_path)[0][1].count("- review") == 9
 
 
 def test_worked_example_is_publishable_without_copying_it_into_a_live_report():
@@ -1095,7 +1301,7 @@ def test_worked_example_is_publishable_without_copying_it_into_a_live_report():
     assert summary_match is not None
     summary = json.loads(summary_match[1])
     text = daily.canvas_action_summary(
-        summary, "Frontend morning briefing — 2026-01-15"
+        summary, "Frontend morning briefing — 2026-01-15", []
     )
     assert "Needs attention" in text and "For awareness" in text
     report_match = re.search(r"```markdown\n(.*?)\n```", example, re.S)
@@ -1162,7 +1368,9 @@ def test_curated_canvas_keeps_full_evidence_and_optional_merges(
 
 
 @pytest.mark.parametrize("inventory_mode", ["merged", "none"])
-def test_curated_canvas_rejects_an_unprioritized_open_pr_dump(tmp_path, inventory_mode):
+def test_too_many_open_prs_ask_for_a_revision_but_stay_publishable(
+    tmp_path, inventory_mode
+):
     canvas_draft(tmp_path)
     daily.configure_delivery(
         tmp_path, {"delivery_format": "canvas", "canvas_inventory": inventory_mode}
@@ -1195,7 +1403,9 @@ def test_curated_canvas_rejects_an_unprioritized_open_pr_dump(tmp_path, inventor
     )
     (tmp_path / "report.md").write_text("\n".join(r["url"] for r in rows))
     with pytest.raises(RuntimeError, match="at most 8 open/draft PRs"):
-        daily.validate_output(tmp_path)
+        daily.validate_output(tmp_path, strict=True)
+    assert daily.validate_output(tmp_path)
+    assert rows[8]["url"] in (tmp_path / "canvas.md").read_text()
 
 
 def test_canvas_only_limits_the_tldr_and_digest_covers_full_report(tmp_path):
@@ -1207,7 +1417,17 @@ def test_canvas_only_limits_the_tldr_and_digest_covers_full_report(tmp_path):
     assert daily.delivery_digest(tmp_path, messages) != digest
     (tmp_path / "messages/01-toplevel.md").write_text("word " * 181)
     with pytest.raises(RuntimeError, match="TLDR exceeds 180 words"):
-        daily.validate_output(tmp_path)
+        daily.validate_output(tmp_path, strict=True)
+    assert daily.validate_output(tmp_path)
+
+
+@pytest.mark.parametrize("line", ["- item\n", "word "])
+def test_no_draft_is_too_long_for_slack(tmp_path, line):
+    canvas_draft(tmp_path)
+    (tmp_path / "messages/01-toplevel.md").write_text(line * 4000)
+    text = daily.validate_output(tmp_path)[0][1]
+    assert len(text) < 12_000
+    assert text.endswith("\n\nShortened to fit in Slack.")
 
 
 @pytest.mark.parametrize("failure", ["files_info", "uncertain_create"])
@@ -1239,7 +1459,7 @@ def test_canvas_receipt_is_durable_and_retry_never_creates_twice(
             return httpx.Response(200, json={"ok": True, "canvas_id": "F123"})
         assert method == "files.info"
         assert durable[-1]["canvas"]["receipt"]["canvas_id"] == "F123"
-        if calls.count("files.info") == 1:
+        if calls.count("files.info") <= 2:
             return httpx.Response(200, json={"ok": False, "error": "missing_scope"})
         return httpx.Response(
             200,

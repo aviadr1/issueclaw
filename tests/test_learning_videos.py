@@ -308,7 +308,6 @@ class FakeSlack:
     def __init__(self, refuse=None):
         self.refuse = refuse or set()
         self.calls = []
-        self.shares = {}
 
     def start_upload(self, path):
         self.calls.append(("start", path.name))
@@ -318,11 +317,6 @@ class FakeSlack:
 
     def complete_upload(self, file, title, comment=None, thread=None, share=True):
         self.calls.append(("complete", file, comment, share))
-        if share:
-            self.shares[file] = "111.1"
-
-    def shared_ts(self, file):
-        return self.shares.get(file)
 
     def file_info(self, file):
         return {"permalink": f"https://t.slack.com/files/U/{file}/video.mp4"}
@@ -333,68 +327,6 @@ class FakeSlack:
 
     def find(self, key):
         return None
-
-
-def test_tldr_is_shared_as_the_comment_on_the_video(tmp_path):
-    video = tmp_path / "video.mp4"
-    video.write_bytes(b"\0")
-    state, slack = {"messages": {}}, FakeSlack()
-    daily.publish(
-        [("01.md", "TLDR")],
-        state,
-        "c",
-        slack,
-        lambda s: None,
-        {"01.md": (video, "Lesson")},
-    )
-    assert ("complete", "F1", "TLDR", True) in slack.calls
-    assert not [c for c in slack.calls if c[0] == "post"]
-    assert state["messages"]["c/01.md"] == {"ts": "111.1"}
-
-
-def test_refused_upload_falls_back_to_a_plain_tldr(tmp_path):
-    video = tmp_path / "video.mp4"
-    video.write_bytes(b"\0")
-    state, slack = {"messages": {}}, FakeSlack(refuse={"start"})
-    daily.publish(
-        [("01.md", "TLDR")],
-        state,
-        "c",
-        slack,
-        lambda s: None,
-        {"01.md": (video, "Lesson")},
-    )
-    assert ("post", "TLDR") in slack.calls
-    assert state["messages"]["c/01.md"] == {"ts": "222.2"}
-
-
-def test_an_uncertain_video_share_is_recovered_from_the_file(tmp_path):
-    video = tmp_path / "video.mp4"
-    video.write_bytes(b"\0")
-    slack = FakeSlack()
-    slack.shares["F9"] = "333.3"
-    state = {"messages": {"c/01.md": {"intent": True, "file": "F9"}}}
-    daily.publish(
-        [("01.md", "TLDR")],
-        state,
-        "c",
-        slack,
-        lambda s: None,
-        {"01.md": (video, "Lesson")},
-    )
-    assert slack.calls == []
-    assert state["messages"]["c/01.md"] == {"ts": "333.3"}
-    # a share that never became visible was not made, so it is safely redone
-    unshared = {"messages": {"c/01.md": {"intent": True, "file": "F8"}}}
-    daily.publish(
-        [("01.md", "TLDR")],
-        unshared,
-        "c",
-        slack,
-        lambda s: None,
-        {"01.md": (video, "Lesson")},
-    )
-    assert unshared["messages"]["c/01.md"] == {"ts": "111.1"}
 
 
 def test_canvas_videos_upload_once_and_refusals_stay_skipped(tmp_path):
@@ -442,6 +374,19 @@ def test_caller_instructions_reach_the_agent(tmp_path, monkeypatch):
     request = json.loads((tmp_path / "agent.request.json").read_text())
     assert request["model"] == "claude-sonnet-5-6"
     assert request["advisor"] == "claude-opus-5-6"
+
+
+def test_advisor_opt_in_reaches_the_agent(tmp_path, monkeypatch):
+    """The CLI drops its advisor unless this variable survives to the subprocess."""
+    prompt = briefing(tmp_path)
+    seen = []
+    monkeypatch.setattr(lessons.subprocess, "run", lambda args, **kw: seen.append(kw))
+    lessons.run_agent(
+        prompt, tmp_path, tmp_path, {"CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR": "1"}
+    )
+    assert seen and all(
+        kw["env"]["CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR"] == "1" for kw in seen
+    )
 
 
 def test_rules_go_before_the_closing_invitation_in_title_summaries():

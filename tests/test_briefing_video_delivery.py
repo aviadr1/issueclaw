@@ -94,6 +94,7 @@ def test_action_message_and_followup_keep_lessons_separate_through_repair(tmp_pa
             "for_awareness": ["Discounts now reach mobile checkout."],
         },
         "Frontend briefing — 2026-10-22",
+        [],
     )
     found = [
         {"rule": "Deduplicate events."},
@@ -127,11 +128,10 @@ def test_action_message_and_followup_keep_lessons_separate_through_repair(tmp_pa
         "markdown_text"
     ] == text
     for _ in range(2):
-        daily.finish_canvas_delivery(
+        daily.attach_canvas_card(state, "cutoff", "01.md", slack)
+        daily.post_learning_videos(
             state,
             "cutoff",
-            "01.md",
-            "F2",
             daily.learning_video_summary(found, ["F1"]),
             slack,
             lambda _: None,
@@ -144,54 +144,6 @@ def test_action_message_and_followup_keep_lessons_separate_through_repair(tmp_pa
         "**Review walkthrough:** Check the access boundary."
         in posts[1]["markdown_text"]
     )
-
-
-def test_canvas_card_and_video_are_separate_channel_posts_and_retry_is_safe():
-    slack = Slack()
-    cutoff = "2026-10-06T00:34:00+00:00"
-    state = {"messages": {cutoff + "/01.md": {"ts": "1.1"}}, "pending": {"run_id": "1"}}
-    # Simulate Slack rejecting the video attachment after accepting its post.
-    api = slack.api
-    rejected = []
-
-    def fail_video_once(method, payload):
-        if (
-            method == "chat.update"
-            and payload.get("file_ids") == ["F1"]
-            and not rejected
-        ):
-            rejected.append(True)
-            raise daily.SlackRejected("temporary attachment failure")
-        return api(method, payload)
-
-    slack.api = fail_video_once
-
-    def finish():
-        daily.finish_canvas_delivery(
-            state,
-            cutoff,
-            "01.md",
-            "F2",
-            ("**Learning:** Index eligible work.", ["F1"]),
-            slack,
-            lambda s: None,
-        )
-
-    with pytest.raises(daily.SlackRejected):
-        daily.publish(
-            [("01.md", "TLDR")], state, cutoff, slack, lambda s: None, finalize=finish
-        )
-    assert "last_cutoff" not in state and "pending" in state
-    daily.publish(
-        [("01.md", "TLDR")], state, cutoff, slack, lambda s: None, finalize=finish
-    )
-    assert state["last_cutoff"] == cutoff
-    assert slack.message["files"] == [{"id": "F2"}]
-    videos = [m for ts, m in slack.messages.items() if ts != "1.1"]
-    assert len(videos) == 1
-    assert videos[0]["files"] == [{"id": "F1"}]
-    assert "thread_ts" not in videos[0] and "\n" not in videos[0]["text"]
-    assert len([c for c in slack.calls if c[0] == "chat.postMessage"]) == 1
 
 
 def test_replacing_video_with_canvas_restores_only_the_canvas_card():
@@ -239,36 +191,6 @@ def test_attach_existing_file_keeps_tldr_text_and_is_idempotent():
     assert len(updates) == 1
     assert updates[0]["file_ids"] == ["F1"]
     assert slack.message["files"] == [{"id": "F1"}]
-
-
-def test_attachment_failure_does_not_complete_delivery_and_retry_does_not_repost():
-    state = {"messages": {"cutoff/01.md": {"ts": "1.1"}}, "pending": {"run_id": "1"}}
-    calls = []
-
-    def finalize():
-        calls.append("attach")
-        raise daily.SlackRejected("attachment refused")
-
-    with pytest.raises(daily.SlackRejected):
-        daily.publish(
-            [("01.md", "TLDR")],
-            state,
-            "cutoff",
-            None,
-            lambda s: None,
-            finalize=finalize,
-        )
-    assert "last_cutoff" not in state and "pending" in state
-    daily.publish(
-        [("01.md", "TLDR")],
-        state,
-        "cutoff",
-        None,
-        lambda s: None,
-        finalize=lambda: calls.append("attached"),
-    )
-    assert calls == ["attach", "attached"]
-    assert state["last_cutoff"] == "cutoff" and "pending" not in state
 
 
 def test_repair_only_attaches_to_the_latest_completed_briefing(tmp_path):
