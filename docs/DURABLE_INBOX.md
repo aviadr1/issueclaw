@@ -19,6 +19,8 @@ Connections paginate at 100 records/page with a 1,000-page safety limit.
 An unchanged window uses seven Linear requests, no full-content fetches, no
 metadata imports and no replay. Checkout initially contains only .sync and root
 files; mirrored content is materialized only when pending work exists.
+The `runner` input takes any runner label (default `ubuntu-24.04`). Dependencies are
+installed from `uv.lock`, so every run uses the same versions.
 Runner startup/install still costs time: daily scheduling means about 30 discovery
 jobs/month even when idle. There is no hourly Actions cron or per-webhook dispatch.
 No paid Cloudflare upgrade is required by this architecture; Worker/D1 quotas remain.
@@ -111,6 +113,51 @@ remote-aligned Git and pushes files plus generation receipts before ACK.
 Edits during a lease remain pending; lost ACK responses recover from remote
 receipts. Failures retry independently. Limits remain 100 keys/claim,
 ten-minute leases, bounded preparation and a five-minute CI job.
+
+## When a record fails
+
+Each failure names the record's type and ID and a fixed reason code. Source text
+and API error bodies are never printed. The run also writes a step summary.
+
+| Attempt | Run | What happens |
+| --- | --- | --- |
+| 1 and 2, same reason | red | Retried every hour |
+| 3 | green with a warning | **Parked**: still pending, never marked as synced |
+| While parked | green with a warning | Retried daily, or as soon as the record changes |
+| A different record, or a different reason | red | Counted from 1 again |
+| More than 20 parked records | red | So many failures point to a shared cause |
+
+Linear outages, rejected credentials, rate limits and timeouts never park a record;
+those runs stay red until Linear answers. A success removes the record's history.
+
+The history is `failures` in `.sync/inbox-checkpoint.json`, beside the receipts.
+Older runtimes ignore and keep it, so rollback needs no migration.
+
+| Reason | Meaning | What to do |
+| --- | --- | --- |
+| `linear_unreadable` | Linear returned nothing for this ID: deleted, or no access | Check in Linear. The file is kept: absence is not a deletion receipt |
+| `unmapped_file_in_the_way` | A file is at the record's path but does not name it | Move or fix that file |
+| `path_taken` | Another record owns the path, such as two projects with one name | Rename one in Linear |
+| `conflicting_copies` | Several files for one record differ | Use the recovery below |
+| `unprepared_copies` | A project update also has a file under another project | Use the recovery below, or remove the stale file |
+| `linear_incomplete_result` | Linear answered with errors or partial data | Usually passes; otherwise check the query |
+| `linear_http_<status>`, `linear_unreachable`, `timeout` | The request failed | Check Linear's status and the API key |
+| `unsupported_event`, `unsafe_path`, `unexpected_<type>` | A bug here | Open an issue with the code |
+
+Every run ends with `still_pending` and `not_attempted`. Failed records wait for the
+next hour, so a daily run in between can process nothing; it now says so and lists
+the parked ones instead of just being green.
+
+**Lost id-map entries repair themselves.** A writer that commits an old
+`.sync/id-map.json` drops the entries of newer files, and every later refresh of
+those records would be refused. A mirrored file names its record in its front
+matter, so preparation maps it again when exactly one unmapped file claims an ID
+that is mapped nowhere else. Every writer should still share the
+`linear-git-sync` concurrency group.
+
+For parked records replay sends `retry_hours: 24` with the acknowledgement. A Worker
+with this field stops starting a runner every hour for them, and a new edit still
+wakes them within the hour. Older Workers ignore it. No SQL migration is needed.
 
 ## Freshness and limits
 

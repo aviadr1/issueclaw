@@ -64,7 +64,10 @@ class InboxClient:
         response = httpx.post(
             self.url + "/inbox/ack",
             headers=self.headers,
-            json={"token": token, "results": [r.model_dump() for r in results]},
+            json={
+                "token": token,
+                "results": [r.model_dump(exclude_none=True) for r in results],
+            },
             timeout=30,
         )
         response.raise_for_status()
@@ -96,6 +99,16 @@ def read_failures(checkpoint: dict) -> dict[str, Failure]:
         for key, failure in failures.items()
         if checkpoint["receipts"].get(key, 0) < failure.generation
     }
+
+
+def unfinished(key: str, reason: str, *, parked: bool) -> Outcome:
+    return Outcome(
+        key=key,
+        success=False,
+        reason=reason,
+        parked=parked,
+        retry_hours=24 if parked else None,
+    )
 
 
 def drain(
@@ -146,11 +159,7 @@ def drain(
                 continue
             known = failures.get(item.key)
             if known and known.rests(item.generation, utc_now()):
-                outcomes.append(
-                    Outcome(
-                        key=item.key, success=False, reason=known.reason, parked=True
-                    )
-                )
+                outcomes.append(unfinished(item.key, known.reason, parked=True))
                 continue
             remaining = preparation_deadline - time.monotonic()
             if remaining <= 0:
@@ -180,9 +189,7 @@ def drain(
                     attempt = f"attempt {failure.attempts}, parks at {PARK_AFTER}"
                 if not parked:
                     print(f"::error::{label(item.key)} failed: {reason} ({attempt})")
-                outcomes.append(
-                    Outcome(key=item.key, success=False, reason=reason, parked=parked)
-                )
+                outcomes.append(unfinished(item.key, reason, parked=parked))
                 continue
             apply_changes(repo, changes)  # disk failure is publication-fatal
             receipts[item.key] = item.generation
@@ -232,8 +239,8 @@ def report(inbox, repo: Path, outcomes: dict[str, Outcome]) -> bool:
         # Work is already published and ACKed; only this report is incomplete.
         print("::warning::Inbox status is unavailable; pending work is unknown")
     else:
-        unfinished = sum(not outcome.success for outcome in outcomes.values())
-        not_attempted = max(0, pending - unfinished)
+        left = sum(not outcome.success for outcome in outcomes.values())
+        not_attempted = max(0, pending - left)
     print(
         json.dumps(
             {

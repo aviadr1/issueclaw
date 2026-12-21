@@ -95,7 +95,7 @@ class World:
         return Batch(stream="s", token="t", items=items) if items else None
 
     def ack(self, token, results):
-        self.acks += [r.model_dump() for r in results]
+        self.acks += [r.model_dump(exclude_none=True) for r in results]
         for result in results:
             if result.success:
                 del self.pending[result.key]
@@ -215,7 +215,14 @@ def test_parked_record_that_fails_differently_is_a_new_failure(world):
 def test_parked_work_is_reported_to_the_inbox_as_unfinished(world):
     park(world)
     world.run()
-    assert world.acks == [{"key": "org/Issue/bad", "success": False, "deferred": False}]
+    assert world.acks == [
+        {
+            "key": "org/Issue/bad",
+            "success": False,
+            "deferred": False,
+            "retry_hours": 24,
+        }
+    ]
 
 
 @pytest.mark.parametrize(

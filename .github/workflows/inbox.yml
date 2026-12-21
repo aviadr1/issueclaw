@@ -9,6 +9,10 @@ on:
       reconcile:
         type: boolean
         default: false
+      runner:
+        description: Any runner label for this light job.
+        type: string
+        default: ubuntu-24.04
     secrets:
       LINEAR_API_KEY:
         required: true
@@ -20,7 +24,7 @@ permissions:
   contents: write
 jobs:
   replay:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 5
     steps:
       - name: Validate replay configuration before checkout
@@ -63,16 +67,24 @@ jobs:
           ref: main
           fetch-depth: 1
           sparse-checkout: .sync
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
       - uses: astral-sh/setup-uv@v6
+        with:
+          # Locked dependencies install in about two seconds; restoring and
+          # saving a cache on every hourly run costs more than it saves.
+          enable-cache: false
       - name: Install pinned replay runtime
         env:
           ISSUECLAW_REF: ${{ inputs.issueclaw_ref }}
         run: |
           [[ "$ISSUECLAW_REF" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          uv tool install "git+https://github.com/aviadr1/issueclaw.git@$ISSUECLAW_REF"
+          # Outside the workspace: replay requires a clean mirror checkout.
+          runtime="$RUNNER_TEMP/issueclaw"
+          git init --quiet "$runtime"
+          git -C "$runtime" fetch --quiet --depth 1 https://github.com/aviadr1/issueclaw.git "$ISSUECLAW_REF"
+          git -C "$runtime" checkout --quiet FETCH_HEAD
+          # uv.lock pins every dependency; a tool install would resolve anew each hour.
+          uv sync --project "$runtime" --frozen --no-dev --python 3.12
+          echo "$runtime/.venv/bin" >> "$GITHUB_PATH"
       - name: Discover missed changes using bounded metadata queries
         if: inputs.reconcile
         id: discovery

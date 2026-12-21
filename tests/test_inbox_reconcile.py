@@ -1,12 +1,15 @@
 """Exercise production discovery against the HTTP boundary, not mocked query helpers."""
 
+import asyncio
 import json
+import sys
 from unittest.mock import patch
 from datetime import datetime, timezone
 
 import httpx
 import pytest
 
+from issueclaw import inbox_reconcile
 from issueclaw.inbox_reconcile import discover, run_reconciliation
 from issueclaw.linear_client import LinearClient
 
@@ -193,3 +196,44 @@ async def test_metadata_pagination_can_cross_previous_100_page_limit():
         linear = LinearClient("unused")
         linear._client = transport
         assert len(await linear._paginate("query", ["issues"], max_pages=1000)) == 101
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_discovery_failure_names_the_cause_without_source_text(
+    tmp_path, monkeypatch, status
+):
+    """Six scans run as a group; the group itself is never a useful reason."""
+
+    def handle(request):
+        if "organization" in json.loads(request.content)["query"]:
+            return httpx.Response(200, json={"data": {"organization": {"id": "org"}}})
+        return httpx.Response(status, json={"errors": [{"message": "private"}]})
+
+    for key in ("INBOX_TOKEN", "LINEAR_API_KEY"):
+        monkeypatch.setenv(key, "unused")
+    monkeypatch.setenv("INBOX_URL", "https://inbox.example")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "reconcile",
+            "--repo-dir",
+            str(tmp_path),
+            "--bootstrap-since",
+            "2026-09-12T00:00:00Z",
+        ],
+    )
+    with (
+        patch.object(inbox_reconcile, "InboxClient", return_value=Inbox()),
+        patch.object(asyncio, "sleep"),
+        patch.object(
+            httpx.AsyncClient,
+            "_transport_for_url",
+            return_value=httpx.MockTransport(handle),
+        ),
+        pytest.raises(SystemExit) as failure,
+    ):
+        inbox_reconcile.main()
+    expected = "linear_incomplete_result" if status == 200 else "linear_http_503"
+    assert expected in str(failure.value)
+    assert "Group" not in str(failure.value) and "private" not in str(failure.value)

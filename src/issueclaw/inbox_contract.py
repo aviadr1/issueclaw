@@ -48,7 +48,10 @@ class Outcome(BaseModel):
     key: str
     success: bool
     deferred: bool = Field(default=False, strict=True)
-    # Local reporting only. The Worker sees parked work as unfinished, which it is.
+    # Asks the Worker not to wake a runner hourly for this record. Workers that
+    # predate the field ignore it and keep the hourly retry.
+    retry_hours: int | None = Field(default=None, ge=1, le=24)
+    # Local reporting only.
     reason: str | None = Field(default=None, exclude=True)
     parked: bool = Field(default=False, exclude=True)
 
