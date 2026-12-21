@@ -158,7 +158,7 @@ def coverage_note(config, start, last_cutoff):
     if not last_cutoff or start <= report.instant(last_cutoff):
         return ""
     since, until = (
-        f"{moment:%-d %B %Y at %H:%M}"
+        f"{moment.day} {moment:%B %Y at %H:%M}"
         for moment in (
             instant.astimezone(ZoneInfo(config["timezone"]))
             for instant in (report.instant(last_cutoff), start)
