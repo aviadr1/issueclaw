@@ -61,9 +61,9 @@ inventories remain private evidence artifacts and still require complete audits.
 Set `canvas_inventory: "none"` to omit both inventory appendices while preserving
 the full source inventories and coverage audits in artifacts. The same eight-PR
 open/draft curation limit applies.
-The generator uses Claude Sonnet 5.5 (`claude-sonnet-5-5`) for drafting and revisions;
-both reporting and video research use an Opus 5.5 advisor and Haiku subagents.
-Video research uses Sonnet 5.5 at high effort (see below).
+The generator uses Claude Sonnet 5.6 (`claude-sonnet-5-6`) at medium effort for
+drafting and revisions. Video work uses the same model at high effort (see below).
+Both use Haiku 5.5 (`claude-haiku-5-5`) subagents.
 The full Canvas report has no 550-word limit; only the TLDR is capped
 at 180 words in paragraph mode. Set `slack_summary_format: "titles"` for a contents
 message: one bullet per narrative topic heading, in Canvas order with lead names,
@@ -94,20 +94,27 @@ It demonstrates the desired output; its people, dates and links are not evidence
 
 The 200–250-word Slack target, 900–1,500-word Canvas target and 100–150-word lesson
 target are editorial guidance, not minimum lengths or fatal validation thresholds.
-Canvas section order is also prompt guidance. The Slack JSON shape, eight/three
-bullet ceilings and 300-word maximum are validated. Invalid JSON, missing files,
-wrong Slack sections and excess bullets/words enter the existing repair loop:
+Canvas section order is also prompt guidance. Every other rule enters the repair loop:
 the agent receives the exact error and has up to two revisions using the same
-evidence. If still invalid, generation fails and publication is skipped; the
-workflow's always-run artifact upload preserves the draft, evidence and errors
-for inspection/revision. It does not truncate bullets or publish an invalid draft.
-This repair loop handles draft-validation errors; a failed model process or
-workflow timeout can still stop the run. The final validation after optional
-video/lesson replacement is a publication gate, not another draft-repair loop.
+evidence. After those, only problems that would mislead readers or leave nothing to
+publish still stop the briefing:
+
+- a PR missing from the coverage audit, or an incomplete inventory;
+- review totals or patterns that do not match the evidence;
+- a CI or review claim the evidence contradicts;
+- a review walkthrough for a PR that is not open at the collected commit;
+- changed prepared evidence, malformed JSON, or an empty message or report.
+
+Length and layout rules become warnings on the run. This covers the eight-PR limit,
+the word and bullet limits, blank or multi-line bullets and the titles-mode
+invitation. The text is kept where cutting it could drop somebody's action; awareness
+bullets are cut to three and text too long for Slack is cut at a line end and says so.
+The workflow's always-run artifact upload preserves the draft, evidence and errors.
+A temporary model failure is retried once; an AI usage limit is not.
 
 In titles mode, the previous successful invitation is checkpointed, and
-repeating it blocks validation for a focused revision. Pending artifacts retain
-their original message and invitation. Keep company
+repeating it asks for a focused revision, then falls back to a standard line.
+Pending artifacts retain their original message and invitation. Keep company
 configuration in the caller. Pin the reusable workflow to a reviewed issueclaw commit
 in `uses:` and leave `tooling-ref` out: the workflow then runs its scripts from that
 same commit (`job.workflow_sha`), so a version bump has one line to change. Set
@@ -171,7 +178,8 @@ states remain current, not reconstructed historical snapshots.
 To recover a run that failed before producing a report, callers can explicitly
 enable publication with the original timezone-aware `cutoff` and `post-to-slack:
 true`. Do not pass `run-early` or reuse preview evidence. This recollects evidence
-for the original window, starting at the last successful delivery. A cutoff without
+for the original window, starting at the last successful delivery within
+`max_catchup_days` (see below). A cutoff without
 a timezone or in the future is rejected; an already delivered cutoff is a no-op.
 Use the same publication concurrency group as scheduled runs. A normal rerun on
 a later day without an explicit cutoff would instead select that day's window.
@@ -183,24 +191,40 @@ a 180-second timeout per attempt. Authentication, permission, and other permanen
 errors fail immediately. Exhausted requests are recorded in `evidence/manifest.json`
 as incomplete sources, keeping publication blocked and preserving diagnostics.
 
+### What counts as delivered
+
+A briefing is delivered the moment its top-level Slack message is posted: `last_cutoff`
+advances right then, before anything optional. Previewing the Canvas as a card,
+uploading or posting videos and adding inventory replies come afterwards. If one fails,
+the run stays green and `publish` lists it in its `degraded` output with a warning.
+If the Canvas itself cannot be created, the message still goes out and says the full report is missing.
+
 Before posting, a checkpoint on the caller's dedicated state branch records the
-prepared artifact run ID and content digest. Every message has a stable metadata
-key and a durable intent/receipt. Only a fully posted thread advances last_cutoff.
-The next run resumes a pending thread from that exact artifact, without regenerating
-its messages. A later run covers any missed days from the last successful cutoff.
-A successful cutoff is never reposted, even if a workflow is rerun. Receipts for
-older completed cutoffs are pruned when the next thread starts, keeping the
-checkpoint small. GitHub collection errors preserve the CLI diagnostic in the
-manifest, so quota and permission failures are distinguishable.
+prepared artifact run ID and content digest, with a stable key and a durable
+intent/receipt per message. An unfinished draft can block at most its own local day:
+
+- **Same day:** the next run resumes that exact artifact without rewriting it. If the
+  artifact is gone, a new draft is written, unless the message was already posted.
+- **Later day:** the draft is abandoned and that day's briefing is written. If its
+  message had been posted, its period counts as covered. The state file keeps the
+  last 20 entries under `abandoned`.
+
+The next briefing covers missed days since the last delivered cutoff, up to
+`max_catchup_days` calendar days (config, default 4). Past that it covers one normal
+window, and the Slack message names the period no briefing covers.
+
+A delivered cutoff is never reposted, even if a workflow is rerun. Receipts for older
+cutoffs are pruned, keeping the checkpoint small. GitHub collection errors preserve the
+CLI diagnostic in the manifest, so quota and permission failures are distinguishable.
 
 If a network loss occurs after Slack may have accepted a message, recovery attempts
 to find its metadata in Slack history/replies. This requires history permissions;
 some bot installations cannot read public-channel replies. If recovery is unavailable
-or ambiguous, the process stops rather than blindly duplicating a message. An
-operator must inspect the thread and repair that intent on the state branch with the
-verified timestamp, or clear it only after verifying no message was accepted. An
-explicit Slack rejection is safe to retry. Expired/unavailable artifacts block
-recovery; artifact retention is 90 days.
+or ambiguous, the run fails rather than blindly duplicating a message, and refuses to
+post again that day. To post the same day, an operator must inspect the channel and
+repair that intent on the state branch with the verified timestamp, or clear it only
+after verifying no message was accepted. The next day is not blocked either way. An
+explicit Slack rejection is safe to retry. Artifact retention is 90 days.
 
 ## When a briefing does not go out
 
@@ -217,7 +241,8 @@ the briefing's own channel, with the likely reason and a link to the run. The
 | Preview (`post-to-slack: false`) | No |
 | Scheduled run on a date in `skip_scheduled_dates` | No |
 
-GitHub reports a timed-out job as cancelled. A failed job keeps the outputs its steps
+The decision never depends on whether GitHub calls a timed-out job failed or
+cancelled. A failed job keeps the outputs its steps
 already wrote; a skipped job or a lost runner has none. If the runner disappears just
 after delivery, the run can therefore apologize for a briefing that did arrive.
 
@@ -271,11 +296,8 @@ into `canvas.md`; complete source inventories remain in the artifact. Its title 
 The shared Canvas publisher can checkpoint each creation intent, ID and confirmed
 URL through a callback; daily reporting stores these on its dedicated state branch.
 The confirmed link is appended to the TLDR in memory, and only that message is sent.
-A failure fetching the permalink retries with the known canvas ID; an uncertain
-creation outcome stops for inspection. Record the recovered ID and clear the canvas
-receipt's pending marker only after checking Slack. A cutoff completes only when
-both the Canvas and its TLDR are delivered. New cutoffs replace the old receipt;
-previous reports remain accessible in Slack. Previews create neither Canvas nor
+A failure fetching the permalink retries with the known canvas ID. New cutoffs
+replace the old receipt; previous reports remain accessible in Slack. Previews create neither Canvas nor
 Slack messages, and retain the assembled Markdown as an artifact.
 
 An operator can pass `revision-notes` to revise an existing preview even when its
@@ -339,7 +361,7 @@ it doesn't teach the same lesson twice.
 
 After the briefing is drafted, the `learn` command gives each of those lessons (up
 to the limit) to a separate agent: Claude Sonnet 5.6 (`claude-sonnet-5-6`) at high
-effort, with an Opus 5.6 advisor, Haiku 5.5 subagents and a 60-minute cap. The agent
+effort, with Haiku 5.5 subagents and a 60-minute cap. The agent
 gets the briefing's draft (`draft.md`) and any review comments it cites
 (`comments.json`), digs into the PRs and code with read-only GitHub access, then
 writes `learnings/<n>/learning.md` (three or four short paragraphs, e.g. Problem /
@@ -380,7 +402,7 @@ stills. Its check refuses to render overlapping or off-stage objects, captions
 longer than two lines, and beats where nothing visible changes for about four
 seconds. Its QA script adds `filmstrip/` (the whole video at two frames a second,
 timestamped) and `motion.txt` (holds and abrupt single-frame changes per beat),
-which the agent and its advisor read before the publisher's check runs. Hand
+which the agent reads before the publisher's check runs. Hand
 animation (frame numbers, pixel positions, cues) is no longer part of the
 agent's job; the prompt covers research, the story and the review of what was
 rendered.
@@ -434,12 +456,13 @@ does not duplicate the follow-up. Formatting and split repairs cannot be combine
 
 ## Readable videos, selection audits and review walkthroughs
 
-The report runner uses `claude-sonnet-5-6` with `--advisor claude-opus-5-6` and
-`CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5`. The video researcher also uses
-`claude-sonnet-5-6` with `--advisor claude-opus-5-6`, high effort, and Haiku for bounded source extraction and
+The report runner uses `claude-sonnet-5-6` at medium effort and
+`CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5`. The video researcher uses the same models
+at high effort, with Haiku for bounded source extraction and
 a cold-viewer test: a Haiku subagent sees only the caption script and must explain
-the lesson back before the video is built. Candidate comparisons and advisor
-conclusions are concise decision records; they do not claim to expose hidden
+the lesson back before the video is built. The lead model compares candidates itself
+and argues the runner-up's case against its own choice. Its comparison and
+`decision_summary` are concise decision records; they do not claim to expose hidden
 model reasoning. The generator writes `selection-audit.json` comparing reuse,
 evidence, tradeoffs and why each candidate won or lost across the merged work.
 
@@ -459,11 +482,7 @@ without a commit. A custom label's image is chosen where that runner is defined,
 | Claude Code CLI | `CLAUDE_CODE_VERSION` in the workflow |
 | Node 22, ffmpeg, browser libraries | Node release line; the image's apt. System packages are installed only when missing |
 
-The CLI is pinned to 2.1.354, the first release that knows `claude-sonnet-5-6` and
-`claude-opus-5-6`. Claude Code's advisor is deprecated and turns off for Console accounts on
-**2027-01-05**. The workflow sets `CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR=1`, which keeps
-it working in 2.1.353 and later, because the video review gate requires advisor calls.
-Before removing the variable or the advisor, change that gate.
+The CLI is pinned to 2.1.354, the first release that knows `claude-sonnet-5-6`.
 
 A run that only resumes an unfinished briefing skips Node, the CLI, the video kit,
 ffmpeg and every model step. Generation still checks out full history, because ticket
@@ -483,8 +502,8 @@ Optional caller settings under `learning_videos`:
   an explicit reason. Review videos target 2–3 minutes, inspect source and tests at
   the recorded head, and explain purpose, mechanism, review difficulty and specific
   questions with evidence and unknowns. Previously covered PR/heads are remembered.
-- `quality_checks: true` requires research, questions, a standalone narrative with
-  advisor critique, per-caption reading windows, scene QA stills and a cold-viewer
+- `quality_checks: true` requires research, questions, a standalone
+  narrative, per-caption reading windows, scene QA stills and a cold-viewer
   content audit. A caption remains legible while meaningful diagram actions continue;
   the gate no longer requires all reading time after the entire scene stops moving.
   Persistent chrome does not repeatedly consume caption time. The legacy whole-scene
@@ -554,22 +573,22 @@ stays unchanged; the previous video manifest cannot silently skip a rewrite.
 ### Live video sessions
 
 Video generation has separate research and visual-authoring sessions, using the
-same Sonnet/Opus models and a shared one-hour limit. Research settles pinned
+same models and a shared one-hour limit. Research settles pinned
 claims, captions and the personalized card in `script.json`, with a caption cold
-read and factual advisor preflight. Authoring starts with a fresh context and
+read and a check of every claim against its pinned source. Authoring starts with a fresh context and
 reads that handoff. The video kit generates composition/registry/cue plumbing and
 joins captions to actions by beat ID. Final QA generates questions.md and
 narrative.md from the compiled storyboard, so corrections cannot leave those
 derived records stale. Research and visual-review notes remain authored evidence.
-Actual-frame advisor review and all final
-filmstrip, reading, motion, join, audio and publisher checks remain required.
+The lead must read every final filmstrip after the last render, and all final
+reading, motion, join, audio and publisher checks remain required.
 
 While generation runs, `learning-progress-<attempt>-<sequence>` artifacts appear
 about once a minute. They contain full research/authoring JSONL transcripts,
 prompts and model settings, plus `progress.json`. Download the newest snapshot
 from the running workflow's artifacts. Local counters update every 15 seconds;
 the final artifact retains `progress/history.jsonl`. Counters separate active
-tools, advisor waits, layout checks, stills and renders. Tool durations can overlap;
+tools, layout checks, stills and renders. Tool durations can overlap;
 they are not an exclusive partition of wall time. API duration is reported when
 each CLI session ends. Snapshot/upload failures do not stop video generation.
 The artifact uploader's runtime credentials are excluded from the child process.
@@ -581,7 +600,7 @@ outputs, assistant responses, subagents and usage, with secret redaction enabled
 Tool traces upload during a turn; complete model/subagent structure settles as
 sessions finish. `research.trace.json` and `agent.trace.json` retain the session
 IDs. Metadata includes CI run/attempt, repository, commit, lesson and phase.
-System prompts and unavailable/redacted advisor internals are not recoverable.
+System prompts are not recoverable.
 
 Text generation and each repair also get separate sessions under `text-traces/`.
 Their stable `*.trace.json` receipts survive plugin state cleanup. When tracing
@@ -592,7 +611,7 @@ Tracing state is excluded from evidence immutability checks and transient
 queue, temporary and lock files are excluded from artifact uploads.
 
 `generation-metrics.json` records one final Claude CLI result per generation or
-repair log, including CLI-managed helpers/advisor. These are CLI estimates, not
+repair log, including CLI-managed helpers. These are CLI estimates, not
 invoices. Missing or invalid costs make the total unknown; the known subtotal
 remains available. Failed calls also retain metrics. Totals cover the logs in
 this artifact, not overwritten calls from earlier workflow attempts, runner

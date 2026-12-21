@@ -1,7 +1,7 @@
 """What the reusable daily briefing workflow guarantees, whatever a job does.
 
-`needs.<job>.result` is success, failure, cancelled or skipped. A job that exceeds
-`timeout-minutes` is cancelled by GitHub. Outputs are evaluated when a job completes,
+`needs.<job>.result` is success, failure, cancelled or skipped; a job that exceeds
+`timeout-minutes` may be reported as either of the middle two. Outputs are evaluated when a job completes,
 even a failed one, so they hold whatever its steps wrote first; a skipped job or a lost
 runner leaves them empty. These tests therefore vary results and outputs separately.
 """
@@ -497,8 +497,6 @@ def test_only_generation_uploads_while_tracing_can_be_running():
 def test_tool_versions_are_exact():
     env = JOBS["generate"]["env"]
     assert all(part.isdigit() for part in env["CLAUDE_CODE_VERSION"].split("."))
-    # Video review requires advisor calls, which this CLI drops without the flag.
-    assert env["CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR"] == "1"
     action = yaml.safe_load(
         (ROOT / ".github/actions/briefing-tools/action.yml").read_text()
     )
@@ -507,6 +505,10 @@ def test_tool_versions_are_exact():
     assert uv["with"]["version"].count(".") == 2
     assert any("--locked" in s.get("run", "") for s in steps)
     assert "pip install" not in json.dumps([JOBS, action])
+
+
+def test_no_job_uses_the_removed_advisor():
+    assert "advisor" not in json.dumps(JOBS).lower()
 
 
 def test_the_preflight_asks_the_cheapest_model():

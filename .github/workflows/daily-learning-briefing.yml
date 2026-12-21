@@ -174,10 +174,8 @@ jobs:
         ${{ steps.prepare.outputs.failure_category || steps.draft.outputs.failure_category
         || steps.validate.outputs.failure_category }}
     env:
-      # 2.1.354 is the first release with the 5.6 models. The CLI's advisor turns off on
-      # 2027-01-05 unless this variable is set, and video review requires advisor calls.
+      # The first release that knows the 5.6 models.
       CLAUDE_CODE_VERSION: 2.1.354
-      CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR: '1'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -330,7 +328,7 @@ jobs:
               const value = process.env[key];
               if (value) { core.setSecret(value); core.exportVariable(key, value); }
             }
-      - name: Research and render the lesson plus PR review walkthrough (Sonnet with Opus advisor)
+      - name: Research and render the lesson plus PR review walkthrough
         # Optional and fail-soft: the briefing publishes without lessons on failure.
         if: ${{ steps.renderer.outcome == 'success' }}
         continue-on-error: true
