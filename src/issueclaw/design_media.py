@@ -34,6 +34,25 @@ def discover_routes(base, text, files):
     return sorted({base + path.lstrip("/") for path in paths}) or [base]
 
 
+def select_previews(prs, limit):
+    """Choose at most `limit` (PR url, route) pairs; too many is never an error.
+
+    Previews that a PR names itself, or else its first one, come before pages found
+    only through its changed files: stacked prototypes repeat those from the PR they
+    build on. Within each group, the PR with the newest commit comes first.
+    """
+
+    def newest(pr):
+        return max((c["committedDate"] for c in pr.get("commits", [])), default="")
+
+    main, others = [], []
+    for pr in sorted(prs, key=newest, reverse=True):
+        named = pr.get("named_routes") or pr["routes"][:1]
+        for route in pr["routes"]:
+            (main if route in named else others).append((pr["url"], route))
+    return set((main + others)[:limit])
+
+
 def select_states(states, limit):
     eligible = [s for s in states if not s["described_only"]]
     if len(eligible) <= limit:
@@ -202,18 +221,10 @@ def inventory(config):
                 routes = sorted(
                     {u for base in bases for u in discover_routes(base, text, files)}
                 )
-                overrides = config.get("routes", {}).get(f"{repo}#{number}")
-                if overrides:
-                    routes = sorted(
-                        set(
-                            routes
-                            + [
-                                base.rstrip("/") + p
-                                for base in bases
-                                for p in overrides
-                            ]
-                        )
-                    )
+                overrides = config.get("routes", {}).get(f"{repo}#{number}", [])
+                configured = {base.rstrip("/") + p for base in bases for p in overrides}
+                routes = sorted({*routes, *configured})
+                named = {u for base in bases for u in discover_routes(base, text, [])}
                 result.append(
                     {
                         "repository": repo,
@@ -225,6 +236,7 @@ def inventory(config):
                         "discussion": discussion,
                         "commits": commits(repo, number),
                         "routes": routes,
+                        "named_routes": [r for r in routes if r in named | configured],
                         "deployment_comments": [
                             c
                             for c in discussion["comments"]
@@ -252,11 +264,13 @@ async def capture(config, out, browser):
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
     save()
-    if sum(len(pr["routes"]) for pr in manifest["prs"]) > config.get(
-        "max_previews", 40
-    ):
-        raise ValueError(
-            "Preview inventory exceeds configured budget; narrow scope explicitly"
+    limit = config.get("max_previews", 40)
+    found = sum(len(pr["routes"]) for pr in manifest["prs"])
+    selected = select_previews(manifest["prs"], limit)
+    if found > limit:
+        print(
+            f"::warning::Found {found} previews, capturing {len(selected)}: those "
+            "the pull requests name themselves first, newest work first"
         )
     for pr in manifest["prs"]:
         for route_index, url in enumerate(pr["routes"]):
@@ -269,6 +283,13 @@ async def capture(config, out, browser):
                 "screens": [],
             }
             manifest["previews"].append(evidence)
+            if (pr["url"], url) not in selected:
+                evidence["status"] = "not_selected"
+                evidence["error"] = (
+                    f"Not opened: more than {limit} previews are open. "
+                    "This is not evidence of an unavailable deployment."
+                )
+                continue
             context = await browser.new_context(
                 viewport={"width": 1920, "height": 1100},
                 record_video_dir=str(out / "recordings")
