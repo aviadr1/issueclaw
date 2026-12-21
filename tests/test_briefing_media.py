@@ -246,8 +246,9 @@ def test_only_the_data_only_hosting_job_can_mint_upload_credentials():
     minted = next(
         i for i, step in enumerate(steps) if "aws-actions" in step.get("uses", "")
     )
-    # Every install finishes before credentials exist; afterwards one shell step
-    # hosts files, and nothing downloaded runs.
+    # Only the locked setup installs anything in this job; after the credentials
+    # exist, one shell step hosts files, and nothing downloaded runs.
+    assert not any("install" in step.get("run", "") for step in steps)
     runs = [step["run"] for step in steps[minted:] if "run" in step]
     assert len(runs) == 1
     assert "issueclaw.daily_briefing host-media" in runs[0]

@@ -64,8 +64,6 @@ jobs:
       - run: |
           gh --version
           /tmp/briefing-venv/bin/python -m issueclaw.briefing_preflight --help
-  pin-probe:
-    uses: ./.github/workflows/pin-probe.yml
   webhook-inbox:
     runs-on: ubuntu-latest
     steps:

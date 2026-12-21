@@ -101,6 +101,7 @@ jobs:
       cutoff: ${{ steps.plan.outputs.cutoff }}
       date: ${{ steps.plan.outputs.date }}
       tooling-ref: ${{ steps.tooling.outputs.ref }}
+      already_arrived: ${{ steps.preflight.outputs.already_arrived }}
       failure_category: ${{ steps.preflight.outputs.failure_category }}
     steps:
       - name: Require a tooling commit
@@ -417,8 +418,9 @@ jobs:
         with:
           name: daily-learning-briefing
           path: /tmp/daily-briefing/
-      - name: Provide the AWS CLI
-        run: command -v aws || uv tool install awscli==1.46.3
+      - name: Require the runner's AWS CLI
+        # Never install it here: anything run in this job can mint the credentials.
+        run: command -v aws || { echo '::warning::No AWS CLI on this runner; review media is not hosted'; exit 1; }
       - name: Assume the repository's CI artifact upload role
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
         with:
@@ -520,7 +522,7 @@ jobs:
     needs: [plan, generate, host-media, publish]
     if: >-
       ${{ always() && inputs.post-to-slack && needs.plan.outputs.enabled != 'false'
-      && needs.publish.outputs.delivered != 'true' }}
+      && needs.plan.outputs.already_arrived != 'true' && needs.publish.outputs.delivered != 'true' }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     permissions:

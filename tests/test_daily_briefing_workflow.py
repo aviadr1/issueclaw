@@ -154,8 +154,31 @@ def test_every_undelivered_publishing_run_apologizes_once_with_its_cause(
         # Killed during the optional steps: readers already have the briefing.
         {"plan": ("success", PLANNED), "publish": ("cancelled", DELIVERED)},
         {"plan": ("success", {**PLANNED, "enabled": "false"})},
+        # A second run for a date whose briefing readers already have.
+        {
+            "plan": ("success", {**PLANNED, "already_arrived": "true"}),
+            "generate": ("cancelled", {}),
+        },
+        {
+            "plan": (
+                "failure",
+                {
+                    **PLANNED,
+                    "already_arrived": "true",
+                    "failure_category": "ai_usage_limit",
+                },
+            )
+        },
     ],
-    ids=["delivered", "degraded", "no hosted media", "killed after", "holiday"],
+    ids=[
+        "delivered",
+        "degraded",
+        "no hosted media",
+        "killed after",
+        "holiday",
+        "repeat run cancelled",
+        "repeat run refused",
+    ],
 )
 def test_no_apology_when_the_briefing_arrived_or_none_was_due(outcomes):
     assert apology(outcomes) is None

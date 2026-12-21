@@ -213,6 +213,7 @@ the briefing's own channel, with the likely reason and a link to the run. The
 | A job failed, timed out, was cancelled or was skipped before delivery | Yes |
 | The date plan itself failed | Yes, unless the date is in `skip_scheduled_dates` |
 | Delivered, but an optional part failed (`degraded`) | No |
+| A later run for a date whose briefing already arrived | No |
 | Preview (`post-to-slack: false`) | No |
 | Scheduled run on a date in `skip_scheduled_dates` | No |
 
@@ -529,7 +530,8 @@ never uploaded; they stay in the private run artifact. Objects go under
 guess but anyone holding it can share it. Only `host-media` gets `id-token: write`;
 the job that runs the lesson agent never can mint the credentials. The caller must
 grant `id-token: write` in its own permissions. Hosting is optional and fail-soft:
-publication proceeds if it fails or is skipped, and previews from other branches
+publication proceeds if it fails or is skipped (for example on a runner without the
+AWS CLI, which this job never installs because it can mint credentials), and previews from other branches
 skip it. `hosted-media.json` records the URLs that PR comments link.
 
 Start artifact review at `TRACE-INDEX.md`, which links each completed or failed video

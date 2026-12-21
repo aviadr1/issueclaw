@@ -34,10 +34,28 @@ YESTERDAY = "2026-10-06T05:00:00+00:00"
         ({"last_cutoff": None, "pending": {"cutoff": YESTERDAY}}, "", True),
         # 22:30 UTC on the 6th is already the 7th for the readers.
         ({"pending": {"cutoff": "2026-10-06T22:30:00+00:00"}}, "", False),
+        # A run that started just before midnight can still resume.
+        ({"pending": {"cutoff": "2026-10-07T21:30:00+00:00"}}, "", False),
     ],
 )
 def test_only_a_run_that_writes_a_new_draft_needs_the_model(state, cutoff, needed):
     assert preflight.needs_model(CONFIG, state, NOW, cutoff) is needed
+
+
+@pytest.mark.parametrize(
+    ("last", "cutoff", "arrived"),
+    [
+        (None, "", False),
+        (YESTERDAY, "", False),
+        (TODAY, "", True),
+        (YESTERDAY, YESTERDAY, True),
+        # 22:30 UTC on the 6th is already the 7th for the readers.
+        ("2026-10-06T22:30:00+00:00", "", True),
+    ],
+)
+def test_a_date_has_arrived_once_a_briefing_covers_it(last, cutoff, arrived):
+    state = {"last_cutoff": last}
+    assert preflight.already_arrived(CONFIG, state, NOW, cutoff) is arrived
 
 
 def answer(status, message=None):
@@ -139,6 +157,12 @@ def test_a_refused_key_fails_the_run_and_names_the_cause(run_main, capsys):
 
 def test_a_same_day_resume_is_never_blocked_by_the_key(run_main):
     assert run_main(RESUMABLE, REFUSED) == (0, "", True, False)
+
+
+def test_a_repeat_run_records_that_readers_already_have_the_briefing(run_main):
+    now = datetime.now().astimezone().isoformat()
+    code, text, _, probed = run_main({"last_cutoff": now}, REFUSED)
+    assert (code, text, probed) == (0, "already_arrived=true\n", False)
 
 
 def test_a_preview_ignores_the_delivery_checkpoint(run_main):

@@ -29,13 +29,23 @@ USAGE_LIMIT = re.compile(
 )
 
 
+def already_arrived(config, state, now, cutoff=""):
+    """Whether readers already have the briefing of the date this run is for."""
+    if not state.get("last_cutoff"):
+        return False
+    zone = ZoneInfo(config["timezone"])
+    due = report.instant(cutoff) if cutoff else now
+    last = report.instant(state["last_cutoff"])
+    return last.astimezone(zone).date() >= due.astimezone(zone).date()
+
+
 def needs_model(config, state, now, cutoff=""):
     """Whether this run must write a new draft, given the delivery checkpoint."""
     zone = ZoneInfo(config["timezone"])
     pending = state.get("pending")
     if pending and (
         report.instant(pending["cutoff"]).astimezone(zone).date()
-        == now.astimezone(zone).date()
+        >= now.astimezone(zone).date()
     ):
         return False
     if not state.get("last_cutoff"):
@@ -81,6 +91,12 @@ def probe(key, post=httpx.post):
     return None, f"The AI service check was inconclusive ({reason})"
 
 
+def write_output(name, value):
+    if path := os.environ.get("GITHUB_OUTPUT"):
+        with open(path, "a", encoding="utf-8") as output:
+            output.write(f"{name}={value}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -96,14 +112,16 @@ def main():
             config.get("state_branch", "briefing-state"),
             config["channel"],
         ).read()
-        if not needs_model(config, state, datetime.now(timezone.utc), args.cutoff):
+        now = datetime.now(timezone.utc)
+        if already_arrived(config, state, now, args.cutoff):
+            # A second run for this date must not apologize for a missing briefing.
+            write_output("already_arrived", "true")
+        if not needs_model(config, state, now, args.cutoff):
             print("No new draft is needed, so the AI service was not checked")
             return
     category, reason = probe(os.environ["ANTHROPIC_API_KEY"])
     if category:
-        if output := os.environ.get("GITHUB_OUTPUT"):
-            with open(output, "a", encoding="utf-8") as handle:
-                handle.write(f"failure_category={category}\n")
+        write_output("failure_category", category)
         print(f"::error::The AI service refused this key. {reason}")
         raise SystemExit(1)
     print(f"::warning::{reason}" if reason else "The AI key works and has budget")
