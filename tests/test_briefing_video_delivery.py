@@ -1,9 +1,18 @@
+import base64
+import copy
 import json
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
 
 from issueclaw import daily_briefing as daily
+from issueclaw import report_evidence as report
+from issueclaw import slack_canvas
 
 
 class Slack(daily.Slack):
@@ -299,3 +308,641 @@ def test_same_report_retries_deduplicate_within_each_channel_only():
 
     assert receipts["C1"] != receipts["C2"]
     assert len(accepted) == 4
+
+
+OLD = "2026-11-13T06:00:00+00:00"
+TODAY = "2026-12-22T06:00:00+00:00"
+TOP = "/01-toplevel.md"
+CONFIG = {
+    "repos": ["org/repo"],
+    "teams": ["ENG"],
+    "channel": "C1",
+    "state_branch": "briefing-state",
+    "timezone": "Asia/Jerusalem",
+    "hour": 8,
+    "weekdays": [0, 1, 2, 3, 4],
+    "title": "Example briefing",
+    "delivery_format": "canvas",
+    "canvas_inventory": "none",
+    "slack_summary_format": "actions",
+}
+EMPTY_REVIEWS = {"review_events": 0, "inline_review_comments": 0}
+
+
+def stuck_state(posted):
+    """The shape a run left behind when its Canvas card never appeared."""
+    return {
+        "messages": {OLD + TOP: {"ts": "1.1"} if posted else {"intent": True}},
+        "last_cutoff": "2026-11-11T06:00:00+00:00",
+        "canvas": {
+            "cutoff": OLD,
+            "receipt": {"fingerprint": "old", "canvas_id": "F9", "url": "https://x"},
+        },
+        "lesson_videos": {
+            "cutoff": OLD,
+            "files": {"1": {"file": "F8", "permalink": "https://y"}},
+        },
+        "taught_lessons": [],
+        "reviewed_prs": [],
+        "pending": {"run_id": "111", "digest": "old", "cutoff": OLD},
+    }
+
+
+class World:
+    """GitHub state branch, artifacts, the model CLI and Slack, behind real entry points.
+
+    `files_appear` is false by default: Slack answers ok to chat.update and the
+    message still has no file. `fail` maps a Slack or GitHub method to a function
+    called before the request is applied; `lose` raises after applying it.
+    """
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.tmp, self.monkeypatch = tmp_path, monkeypatch
+        self.now = datetime(2026, 12, 22, 6, 30, tzinfo=timezone.utc)
+        self.state: dict | None = None
+        self.sha = 0
+        self.artifacts: dict[str, Path] = {}
+        self.messages: list[dict] = []
+        self.uploads = 0
+        self.canvases: list[dict] = []
+        self.fail: dict = {}
+        self.lose: dict = {}
+        self.files_appear = False
+        self.prepared = 0
+        self.config = tmp_path / "config.json"
+        self.config.write_text(json.dumps(CONFIG))
+        self.prompt = tmp_path / "prompt.md"
+        self.prompt.write_text("Write a briefing")
+        self.mirror = tmp_path / "mirror"
+        self.mirror.mkdir()
+        self.run_process = subprocess.run
+        git = ["git", "-c", "user.name=T", "-c", "user.email=t@example.com"]
+        for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+            self.run_process(git + args, cwd=self.mirror, check=True)
+
+    def trouble(self, table, method):
+        if method in table:
+            table[method]()
+
+    def github(self, _store, endpoint, method="GET", data=None):
+        if "/git/ref/" in endpoint:
+            return {"object": {"sha": "abc"}}
+        if method == "PUT":
+            assert data is not None
+            self.trouble(self.fail, "PUT")
+            if data.get("sha") != (str(self.sha) if self.state is not None else None):
+                raise RuntimeError("Checkpoint API failed: conflict")
+            self.state = json.loads(base64.b64decode(data["content"]))
+            self.sha += 1
+            self.trouble(self.lose, "PUT")
+            return {"content": {"sha": str(self.sha)}}
+        if self.state is None:
+            return None
+        content = base64.b64encode((json.dumps(self.state, indent=2) + "\n").encode())
+        return {"sha": str(self.sha), "content": content.decode()}
+
+    def process(self, args, **kwargs):
+        if args[:3] == ["gh", "run", "download"]:
+            source = self.artifacts.get(args[3])
+            if source is None:
+                raise subprocess.CalledProcessError(1, args)
+            target = Path(args[args.index("-D") + 1])
+            daily.shutil.copytree(source, target, dirs_exist_ok=True)
+            return None
+        if args[0] == "claude":
+            self.write_draft()
+            return None
+        return self.run_process(args, **kwargs)
+
+    def write_draft(self):
+        (self.out / "report.md").write_text(
+            "## What changed\nWork.\n## Learning\n### Replay safely\nDraft."
+        )
+        (self.out / "coverage.md").write_text("Quiet.")
+        audit = {**EMPTY_REVIEWS, "inspected_prs": [], "patterns": []}
+        for name, value in {
+            "coverage.json": [],
+            "review-learning.json": {**audit, "no_pattern_reason": "Quiet"},
+            "slack-summary.json": {
+                "needs_attention": [f"**Rae:** review draft {self.prepared}."],
+                "for_awareness": [],
+            },
+        }.items():
+            daily.write_json(self.out / name, value)
+
+    def slack(self, request):
+        method = request.url.path.split("/")[-1]
+        if request.url.path.startswith("/upload"):
+            return httpx.Response(200, request=request)
+        content = request.content.decode()
+        body = json.loads(content) if content.startswith("{") else {}
+        self.trouble(self.fail, method)
+        result: dict = {}
+        if method == "files.getUploadURLExternal":
+            self.uploads += 1
+            result = {
+                "upload_url": "https://files.slack.com/upload",
+                "file_id": f"FV{self.uploads}",
+            }
+        elif method == "files.info":
+            file = request.url.params["file"]
+            link = f"https://team.slack.com/docs/{file}"
+            result = {"file": {"permalink": link}}
+        elif method == "canvases.create":
+            self.canvases.append(body)
+            result = {"canvas_id": "FCANVAS"}
+        elif method == "chat.postMessage":
+            message = {
+                "ts": f"{len(self.messages) + 2}.0",
+                "text": body["markdown_text"],
+                "metadata": body["metadata"],
+            }
+            self.messages.append(message)
+            result = {"ts": message["ts"]}
+        elif method == "conversations.history":
+            found = [m for m in self.messages if body.get("latest") in (None, m["ts"])]
+            result = {"messages": found}
+        elif method == "chat.update" and self.files_appear:
+            message = next(m for m in self.messages if m["ts"] == body["ts"])
+            message["files"] = [{"id": file} for file in body["file_ids"]]
+        self.trouble(self.lose, method)
+        return httpx.Response(200, json={"ok": True, **result})
+
+    def collect(self, config, start, end, out, **kwargs):
+        self.prepared += 1
+        out.mkdir(parents=True)
+        (out / "repo.json").write_text("[]")
+        return {"complete": True, "repositories": [{"file": "repo.json"}]}
+
+    def command(self, name, *extra):
+        """Run one real CLI command; return its exit code and step outputs."""
+        output = self.tmp / "github-output"
+        output.write_text("")
+        args = ["daily_briefing", name, "--config", str(self.config)]
+        args += ["--out", str(self.out), "--mirror", str(self.mirror)]
+        args += ["--prompt", str(self.prompt)]
+        self.monkeypatch.setattr(sys, "argv", args + list(extra))
+        for key, value in {
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_TOKEN": "t",
+            "GITHUB_REPOSITORY": "org/mirror",
+            "GITHUB_RUN_ID": self.run_id,
+            "SLACK_BOT_TOKEN": "test-token",
+        }.items():
+            self.monkeypatch.setenv(key, value)
+        world = self
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return world.now.astimezone(tz)
+
+        transport = httpx.MockTransport(self.slack)
+        real_client, base = httpx.Client, "https://slack.com/api/"
+
+        class CI:
+            def __init__(self, repo):
+                self.repo = repo
+
+            def model_dump(self):
+                return {"repo": self.repo}
+
+        with (
+            patch.object(daily, "datetime", Clock),
+            patch.object(daily, "collect_default_branch_ci", CI),
+            patch.object(daily.time, "sleep"),
+            patch.object(daily.StateStore, "api", lambda *a, **k: self.github(*a, **k)),
+            patch.object(daily.subprocess, "run", self.process),
+            patch.object(report, "collect", self.collect),
+            patch.object(
+                httpx,
+                "Client",
+                lambda **kw: real_client(base_url=base, transport=transport),
+            ),
+            patch.object(
+                httpx,
+                "post",
+                lambda url, **kw: self.slack(httpx.Request("POST", url)),
+            ),
+            patch.object(
+                slack_canvas,
+                "make_client",
+                lambda token: httpx.AsyncClient(base_url=base, transport=transport),
+            ),
+        ):
+            code = 0
+            try:
+                daily.main()
+            except SystemExit as error:
+                code = error.code
+            except Exception:
+                code = 1
+        lines = output.read_text().splitlines()
+        return code, dict(line.split("=", 1) for line in lines)
+
+    def run(self, run_id, *, video=True):
+        """One scheduled workflow run up to publication, then the publish job."""
+        self.run_id, self.out = run_id, self.tmp / f"out-{run_id}"
+        assert self.command("prepare")[0] == 0
+        assert self.command("generate")[0] == 0
+        if video and not (self.out / "learnings.json").exists():
+            folder = self.out / "learnings/1"
+            folder.mkdir(parents=True)
+            (folder / "learning.md").write_text("# Replay safely\n\nLesson.")
+            (folder / "video.mp4").write_bytes(b"video")
+            lesson = {
+                "n": 1,
+                "dir": "learnings/1",
+                "replaces": "Replay safely",
+                "title": "Replay safely",
+                "rule": "Deduplicate events.",
+                "video": True,
+            }
+            daily.write_json(self.out / "learnings.json", [lesson])
+        assert self.command("validate")[0] == 0
+        self.artifacts[run_id] = self.tmp / f"artifact-{run_id}"
+        daily.shutil.copytree(self.out, self.artifacts[run_id])
+        return self.command("publish")
+
+    def briefings(self):
+        return [
+            m
+            for m in self.messages
+            if m["metadata"]["event_payload"]["key"].endswith(TOP)
+        ]
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    return World(tmp_path, monkeypatch)
+
+
+def crash():
+    raise KeyboardInterrupt
+
+
+def reset():
+    raise httpx.ReadTimeout("lost")
+
+
+def test_old_posted_draft_gives_way_to_a_capped_new_briefing(world, capsys):
+    world.state = stuck_state(posted=True)
+    code, outputs = world.run("222")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert world.prepared == 1
+    window = json.loads((world.out / "window.json").read_text())
+    assert window["start"] == "2026-12-21T06:00:00+00:00"
+    assert window["end_exclusive"] == TODAY
+    text = world.briefings()[0]["text"]
+    assert (
+        "Changes merged between 13 November 2026 at 08:00 and 21 December 2026 at "
+        "08:00 are not covered by any briefing." in text
+    )
+    assert text.index("not covered") < text.index("Open the daily briefing")
+    assert world.state is not None
+    assert world.state["last_cutoff"] == TODAY and "pending" not in world.state
+    (abandoned,) = world.state["abandoned"]
+    assert (abandoned["cutoff"], abandoned["delivered"]) == (OLD, True)
+    # Slack said ok and showed no file: reported, never a reason to fail.
+    assert outputs["degraded"] == "canvas_card,learning_video"
+    printed = capsys.readouterr().out
+    assert "does not show the Canvas card (FCANVAS)" in printed
+    assert "does not show the learning video (FV1)" in printed
+
+
+def test_old_uncertain_post_stops_blocking_and_leaves_its_window_uncovered(world):
+    world.state = stuck_state(posted=False)
+    code, outputs = world.run("222")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert "between 11 November 2026 at 08:00" in world.briefings()[0]["text"]
+    assert world.state is not None
+    assert world.state["abandoned"][0]["delivered"] is False
+    assert set(world.state["messages"]) == {
+        TODAY + TOP,
+        TODAY + "/02-learning-video.md",
+    }
+
+
+def test_everything_working_is_not_degraded_and_links_the_canvas(world):
+    world.files_appear = True
+    code, outputs = world.run("222")
+    assert (code, outputs) == (0, {"delivered": "true", "degraded": ""})
+    briefing, video = world.messages
+    assert (
+        "[Open the daily briefing](https://team.slack.com/docs/FCANVAS)"
+        in (briefing["text"])
+    )
+    assert "not covered" not in briefing["text"]
+    assert briefing["files"] == [{"id": "FCANVAS"}]
+    assert video["files"] == [{"id": "FV1"}]
+    assert "[Watch the video](https://team.slack.com/docs/FV1)" in video["text"]
+    assert world.state is not None
+    assert world.state["taught_lessons"][0]["title"] == "Replay safely"
+    # A later run the same day has nothing left to do.
+    assert world.command("publish") == (0, {"delivered": "true", "degraded": ""})
+    world.run_id, world.out = "333", world.tmp / "later"
+    assert world.command("prepare")[0] == 0
+    assert world.command("publish") == (0, {"delivered": "true", "degraded": ""})
+    assert len(world.messages) == 2
+
+
+@pytest.mark.parametrize(
+    "step, applied",
+    [
+        ("files.getUploadURLExternal", False),
+        ("files.getUploadURLExternal", True),
+        ("canvases.create", False),
+        ("canvases.create", True),
+        # Dying before Slack applies the post looks like a lost post: see below.
+        ("chat.postMessage", True),
+        ("chat.update", False),
+        ("chat.update", True),
+    ],
+)
+def test_a_crash_anywhere_leaves_a_same_day_rerun_that_posts_exactly_once(
+    world, step, applied
+):
+    """The runner dies before or after Slack applies any step of the publication."""
+    (world.lose if applied else world.fail)[step] = crash
+    with pytest.raises(KeyboardInterrupt):
+        world.run("222")
+    world.fail.clear()
+    world.lose.clear()
+    code, outputs = world.run("333")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert world.prepared == 1
+    assert len(world.briefings()) == 1
+    assert world.state is not None and world.state["last_cutoff"] == TODAY
+
+
+def test_a_post_of_unknown_outcome_blocks_only_its_own_day(world):
+    world.fail["chat.postMessage"] = reset
+    code, outputs = world.run("222")
+    assert code == 1
+    assert outputs == {"delivered": "false", "failure_category": "slack"}
+    world.fail.clear()
+    assert world.run("333") == (
+        1,
+        {"delivered": "false", "failure_category": "slack"},
+    )
+    assert world.messages == []
+    world.now = datetime(2026, 12, 23, 6, 30, tzinfo=timezone.utc)
+    code, outputs = world.run("444")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert world.prepared == 2 and len(world.briefings()) == 1
+
+
+def test_a_lost_reply_to_an_accepted_post_is_still_a_delivery(world):
+    world.lose["chat.postMessage"] = reset
+    code, outputs = world.run("222")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert len(world.briefings()) == 1
+
+
+def test_without_a_canvas_the_message_still_goes_out_and_says_so(world):
+    world.fail["canvases.create"] = reset
+    code, outputs = world.run("222")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert outputs["degraded"].split(",")[0] == "canvas"
+    text = world.briefings()[0]["text"]
+    assert "review draft 1" in text
+    assert "The full report could not be added to Slack this time." in text
+    assert world.state is not None and world.state["taught_lessons"] == []
+
+
+def test_failed_video_upload_never_blocks_the_canvas_or_message(world, capsys):
+    world.fail["files.getUploadURLExternal"] = reset
+    code, outputs = world.run("222")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert outputs["degraded"] == "canvas_card,learning_video"
+    assert "Open the daily briefing" in world.briefings()[0]["text"]
+    assert "learning-video-1" not in json.dumps(world.canvases)
+    assert "not uploaded: ReadTimeout" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("posted", [False, True])
+def test_missing_artifact_starts_over_only_when_nothing_was_posted(world, posted):
+    state = stuck_state(posted)
+    renamed = json.loads(json.dumps(state).replace(OLD, TODAY))
+    if not posted:
+        renamed["messages"] = {}
+    world.state = renamed
+    world.run_id, world.out = "222", world.tmp / "out"
+    if posted:
+        assert world.command("prepare")[0] == 0
+        assert world.prepared == 0
+        assert world.command("publish") == (0, {"delivered": "true", "degraded": ""})
+        assert world.messages == []
+    else:
+        code, outputs = world.run("222")
+        assert (code, outputs["delivered"]) == (0, "true")
+        assert world.prepared == 1 and len(world.briefings()) == 1
+        # The old draft's Canvas receipt must not poison the new Canvas.
+        assert len(world.canvases) == 1
+
+
+def test_a_rewritten_window_reuses_the_message_its_lost_draft_did_post(world):
+    world.lose["chat.postMessage"] = crash
+    with pytest.raises(KeyboardInterrupt):
+        world.run("222")
+    world.lose.clear()
+    world.artifacts.clear()
+    code, outputs = world.run("333")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert world.prepared == 2 and len(world.briefings()) == 1
+
+
+def test_a_changed_draft_replaces_an_unposted_one(world):
+    world.fail["conversations.history"] = world.fail["chat.postMessage"] = reset
+    assert world.run("222")[0] == 1
+    world.fail.clear()
+    daily.write_json(
+        world.out / "slack-summary.json",
+        {"needs_attention": ["Reworded."], "for_awareness": []},
+    )
+    code, outputs = world.command("publish")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert "Reworded." in world.briefings()[0]["text"]
+
+
+def test_a_changed_draft_never_follows_a_posted_one(world):
+    world.lose["chat.postMessage"] = crash
+    with pytest.raises(KeyboardInterrupt):
+        world.run("222")
+    assert world.state is not None
+    world.state["messages"] = {TODAY + TOP: {"ts": "2.0"}}
+    daily.write_json(
+        world.out / "slack-summary.json",
+        {"needs_attention": ["Reworded."], "for_awareness": []},
+    )
+    assert world.command("publish") == (0, {"delivered": "true", "degraded": ""})
+    assert len(world.briefings()) == 1
+
+
+def test_an_unsaved_receipt_does_not_deny_a_delivery(world):
+    def refuse():
+        raise RuntimeError("Checkpoint API failed")
+
+    def after_post():
+        world.fail["PUT"] = refuse
+
+    world.lose["chat.postMessage"] = after_post
+    code, outputs = world.run("222", video=False)
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert "checkpoint" in outputs["degraded"]
+    world.fail.clear()
+    world.lose.clear()
+    code, outputs = world.run("333", video=False)
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert len(world.briefings()) == 1
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_one_lost_checkpoint_response_does_not_fail_the_briefing(world, applied):
+    seen = []
+
+    def once():
+        seen.append(1)
+        if len(seen) == 2:
+            raise RuntimeError("Checkpoint API failed")
+
+    (world.lose if applied else world.fail)["PUT"] = once
+    code, outputs = world.run("222")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert "checkpoint" not in outputs["degraded"]
+
+
+def test_checkpoint_retry_never_overwrites_another_writer(world):
+    world.state = {"messages": {}, "last_cutoff": None}
+    store = daily.StateStore("org/mirror", "briefing-state", "C1")
+    with (
+        patch.object(daily.StateStore, "api", lambda *a, **k: world.github(*a, **k)),
+        patch.object(daily.time, "sleep"),
+    ):
+        state = store.read()
+        world.state = {"last_cutoff": TODAY}
+        world.sha += 1
+        with pytest.raises(RuntimeError, match="conflict"):
+            store.save(state)
+    assert world.state == {"last_cutoff": TODAY}
+
+
+@pytest.mark.parametrize(
+    "break_it, command, category",
+    [
+        ("evidence", "prepare", "github_evidence"),
+        ("draft", "validate", "draft_rejected"),
+        ("draft", "publish", "draft_rejected"),
+        ("isolated", "publish", "unknown"),
+        ("checkpoint", "publish", "unknown"),
+    ],
+)
+def test_every_failure_names_its_category(world, break_it, command, category):
+    world.run_id, world.out = "222", world.tmp / "out"
+    extra = []
+    if break_it == "evidence":
+        world.collect = lambda *a, **k: {"complete": False}
+    else:
+        assert world.command("prepare")[0] == 0
+        assert world.command("generate")[0] == 0
+    if break_it == "draft":
+        (world.out / "coverage.md").write_text("")
+    if break_it == "isolated":
+        extra = ["--isolated"]
+    if break_it == "checkpoint":
+        world.fail["PUT"] = refuse_checkpoint
+    code, outputs = world.command(command, *extra)
+    assert code and outputs["failure_category"] == category
+    assert outputs.get("delivered", "false") == "false"
+
+
+def refuse_checkpoint():
+    raise RuntimeError("Checkpoint API failed")
+
+
+@pytest.mark.parametrize(
+    "error, category",
+    [
+        (daily.SlackRejected("no"), "slack"),
+        (httpx.ReadTimeout("no"), "slack"),
+        (report.EvidenceRequestError("no"), "github_evidence"),
+        (KeyError("no"), "unknown"),
+    ],
+)
+def test_failure_category_follows_the_kind_of_error(error, category):
+    assert daily.failure_category(error) == category
+
+
+def slack_answering(responses):
+    slack = daily.Slack("C1", "test-token")
+    slack.client.close()
+
+    def answer(_request):
+        response = responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return httpx.Response(200, json=response)
+
+    slack.client = httpx.Client(
+        base_url="https://slack.com/api/", transport=httpx.MockTransport(answer)
+    )
+    return slack
+
+
+def test_unsent_requests_are_retried_but_half_done_ones_are_uncertain():
+    with patch.object(daily.time, "sleep"):
+        slack = slack_answering([httpx.ConnectError("down"), {"ok": True, "ts": "1"}])
+        assert slack.post("text", "cutoff/01.md", None) == "1"
+        slack = slack_answering([httpx.ConnectError("down")] * 4)
+        with pytest.raises(daily.SlackRejected, match="could not be reached"):
+            slack.post("text", "cutoff/01.md", None)
+        slack = slack_answering([{"ok": False, "error": "internal_error"}])
+        with pytest.raises(RuntimeError) as failed:
+            slack.post("text", "cutoff/01.md", None)
+        assert not isinstance(failed.value, daily.SlackRejected)
+
+
+def test_attachment_error_names_files_that_should_be_gone():
+    slack = Slack()
+    slack.message["files"] = [{"id": "F1"}, {"id": "F2"}]
+    api = slack.api
+
+    def ignored(method, payload):
+        return {} if method == "chat.update" else copy.deepcopy(api(method, payload))
+
+    slack.api = ignored
+    with (
+        patch.object(daily.time, "sleep"),
+        pytest.raises(RuntimeError, match=r"still shows other files \(F1\)"),
+    ):
+        daily.attach_message_files(slack, "1.1", ["F2"], replace=True)
+
+
+@pytest.mark.parametrize(
+    "last, start, noted",
+    [
+        ("2026-12-18T06:00:00+00:00", "2026-12-18T06:00:00+00:00", False),
+        ("2026-12-17T06:00:00+00:00", "2026-12-21T06:00:00+00:00", True),
+        (None, "2026-12-21T06:00:00+00:00", False),
+    ],
+)
+def test_every_window_is_either_covered_or_named(last, start, noted):
+    now = datetime(2026, 12, 22, 6, 30, tzinfo=timezone.utc)
+    begin, _ = daily.coverage_window(CONFIG, now, last)
+    assert begin.isoformat() == start
+    assert bool(daily.coverage_note(CONFIG, begin, last)) is noted
+
+
+def test_weekly_window_at_the_normal_distance_has_no_gap():
+    config = {**CONFIG, "weekdays": [1]}
+    last = "2026-12-15T06:00:00+00:00"
+    now = datetime(2026, 12, 22, 6, 30, tzinfo=timezone.utc)
+    begin, _ = daily.coverage_window(config, now, last)
+    assert begin.isoformat() == last
+    assert daily.coverage_note(config, begin, last) == ""
+
+
+def test_coverage_note_stays_above_a_titles_invitation():
+    info = {"slack_summary_format": "titles", "coverage_note": "Gap."}
+    text = daily.slack_text("**T**\n\n- Topic\n\nRead on", info)
+    assert text == "**T**\n\n- Topic\n\nGap.\n\nRead on"
