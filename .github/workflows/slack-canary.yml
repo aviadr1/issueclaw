@@ -18,6 +18,10 @@ on:
         description: 'Reviewed issueclaw commit'
         type: string
         required: true
+      runner:
+        description: 'Any runner label'
+        type: string
+        default: ubuntu-24.04
     secrets:
       SLACK_BOT_TOKEN:
         required: true
@@ -27,7 +31,7 @@ permissions:
 
 jobs:
   canary:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6

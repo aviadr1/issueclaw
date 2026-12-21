@@ -29,17 +29,18 @@ def load(name):
         ),
     ],
 )
-def test_callers_must_choose_every_input_and_grant_only_reads(
+def test_callers_must_choose_everything_but_the_runner_and_grant_only_reads(
     name, inputs, permissions
 ):
     workflow, call = load(name)
+    assert call["inputs"].pop("runner")["default"] == "ubuntu-24.04"
     assert set(call["inputs"]) == inputs
     for options in call["inputs"].values():
         assert options["required"] is True and "default" not in options
     assert call["secrets"] == {"SLACK_BOT_TOKEN": {"required": True}}
     assert workflow["permissions"] == permissions
     for job in workflow["jobs"].values():
-        assert job["runs-on"] == "ubuntu-24.04"
+        assert job["runs-on"] == "${{ inputs.runner }}"
         assert job["timeout-minutes"] <= 15
 
 
