@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 import sys
 
+import httpx
 import pytest
 
 from issueclaw.commands import apply_webhook as webhook
@@ -93,6 +94,10 @@ class Inbox:
             raise OSError("Response lost")
         self.acked = True
         self.results = results
+
+    def post(self, path):
+        assert path == "status"
+        return {"pending": 0 if self.acked else 1}
 
 
 def test_bad_entity_does_not_block_good_entity(repo):
@@ -192,11 +197,13 @@ def test_claimed_generation_fetches_parent_once(repo):
     assert "Fix bug" in (path / "linear/teams/AI/issues/AI-1-fix-bug.md").read_text()
 
 
-def test_failed_entity_has_no_receipt_and_no_published_changes(repo):
+def test_source_outage_publishes_nothing(repo):
     path, remote = repo
     inbox = Inbox()
     before = git(remote, "rev-parse", "main")
-    with patch.object(webhook, "LinearClient", side_effect=RuntimeError("API down")):
+    with patch.object(
+        webhook, "LinearClient", side_effect=httpx.ConnectError("API down")
+    ):
         inbox_replay.drain(inbox, path, "key")
     assert inbox.acked
     assert not inbox.results[0].success
@@ -356,7 +363,9 @@ def test_source_error_is_deferred_only_when_budget_timeout(
         outcomes = inbox_replay.drain(inbox, path, "unused", deadline=10)
     assert outcomes and not outcomes[0].success
     assert outcomes[0].deferred == deferred
-    assert git(remote, "rev-parse", "main") == before
+    assert git(remote, "ls-tree", "-r", "main", "linear") == ""
+    # Only a record-specific failure is worth remembering.
+    assert (git(remote, "rev-parse", "main") == before) == (error is TimeoutError)
 
 
 @pytest.mark.parametrize("deferred", [True, "true", None])

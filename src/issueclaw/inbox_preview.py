@@ -18,6 +18,7 @@ from pydantic import TypeAdapter
 
 from issueclaw.entity_changes import prepare_entity
 from issueclaw.inbox_contract import WorkItem
+from issueclaw.inbox_failures import reason_code
 from issueclaw.sync_state import IdentityConflict
 
 
@@ -60,9 +61,9 @@ async def preview(
             results.append(PreviewResult(item.key, "timeout"))
         except Exception as error:
             # API exceptions can contain source content/secrets. Export only
-            # the exception class, never its message or the original payload.
+            # a fixed code, never the message or the original payload.
             results.append(
-                PreviewResult(item.key, "error", error_type=type(error).__name__)
+                PreviewResult(item.key, "error", error_type=reason_code(error))
             )
     return results
 

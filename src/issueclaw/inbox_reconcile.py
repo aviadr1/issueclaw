@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 
+from issueclaw.inbox_failures import reason_code
 from issueclaw.inbox_replay import InboxClient
 from issueclaw.linear_client import LinearClient
 
@@ -181,9 +182,12 @@ def main() -> None:
             )
         )
     except Exception as error:
-        # HTTP exceptions can contain source data; CI needs only the failure type.
+        # HTTP exceptions can contain source data; CI needs only a fixed code. The
+        # six scans run together, so unwrap the group to name what really failed.
+        causes = error.exceptions if isinstance(error, ExceptionGroup) else [error]
+        reasons = ", ".join(sorted({reason_code(cause) for cause in causes}))
         raise SystemExit(
-            f"Reconciliation failed ({type(error).__name__}); checkpoint not advanced unless all imports completed"
+            f"Reconciliation failed ({reasons}); checkpoint not advanced unless all imports completed"
         ) from None
     print(json.dumps(result))
     if output := os.environ.get("GITHUB_OUTPUT"):

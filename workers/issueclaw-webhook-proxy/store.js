@@ -85,7 +85,8 @@ export function captureStatements(env, raw, digest, payload, now = Date.now(), m
         generation=excluded.generation,
         payload=CASE WHEN excluded.source_time >= work.source_time THEN excluded.payload ELSE work.payload END,
         source_time=MAX(work.source_time,excluded.source_time),
-        first_pending_at=CASE WHEN work.generation <= work.acked_generation THEN excluded.first_pending_at ELSE work.first_pending_at END
+        first_pending_at=CASE WHEN work.generation <= work.acked_generation THEN excluded.first_pending_at ELSE work.first_pending_at END,
+        retry_at=0
       WHERE excluded.generation > work.generation`,
     ).bind(JSON.stringify(item.payload), item.sourceTime, now, digest),
   ];
@@ -133,13 +134,17 @@ export async function acknowledge(env, body, now = Date.now()) {
     results.some(
       (r) => !r || typeof r.key !== "string" || typeof r.success !== "boolean" ||
         (r.deferred !== undefined && typeof r.deferred !== "boolean") ||
-        (r.success && r.deferred),
+        (r.success && r.deferred) ||
+        (r.retry_hours !== undefined &&
+          (r.success || r.deferred || !Number.isInteger(r.retry_hours) || r.retry_hours < 1 || r.retry_hours > 24)),
     ) ||
     new Set(results.map((r) => r.key)).size !== results.length
   )
     return new Response("Invalid acknowledgement", { status: 400 });
   // Deferral releases ownership without claiming publication or inventing a
   // failure. Preserve prior failures and pending age; only success clears them.
+  // retry_hours rests a known failure, so it stops waking a paid runner hourly.
+  // An edit that arrived during the lease is new work and keeps the hourly slot.
   const replies = await env.INBOX.batch(
     results.map((r) =>
       env.INBOX.prepare(
@@ -147,7 +152,7 @@ export async function acknowledge(env, body, now = Date.now()) {
     acked_generation=CASE WHEN ? THEN lease_generation ELSE acked_generation END,
     first_pending_at=CASE WHEN ? AND generation=lease_generation THEN NULL ELSE first_pending_at END,
     failures=CASE WHEN ? THEN 0 WHEN ? THEN failures ELSE failures+1 END,
-    retry_at=CASE WHEN ? THEN 0 ELSE ? END,
+    retry_at=CASE WHEN ? THEN 0 WHEN generation=lease_generation THEN ? ELSE ? END,
     token=NULL, lease_until=0
     WHERE key=? AND token=? AND lease_until>?`,
       ).bind(
@@ -156,6 +161,7 @@ export async function acknowledge(env, body, now = Date.now()) {
         r.success,
         r.deferred === true,
         r.success || r.deferred === true,
+        nextHour(now) + ((r.retry_hours ?? 1) - 1) * HOUR,
         nextHour(now),
         r.key,
         token,

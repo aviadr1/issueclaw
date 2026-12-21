@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import shutil
 
 from issueclaw.commands.apply_webhook import apply_webhook
+from issueclaw.record_errors import RecordError
 from issueclaw.sync_state import SyncState
 
 
@@ -20,7 +21,7 @@ def checked_path(root: Path, relative: str) -> Path:
     if not (
         relative.startswith("linear/") or relative.startswith(".sync/")
     ) or not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError("Entity path escapes the mirror")
+        raise RecordError("unsafe_path", "Entity path escapes the mirror")
     return path
 
 
@@ -32,6 +33,9 @@ async def prepare_entity(payload: dict, api_key: str, repo: Path) -> list[FileCh
     """
     state = SyncState(repo)
     state.load()
+    # Another writer can publish an older id-map over newer files. Without this,
+    # every later refresh of those records is refused, permanently.
+    restored = state.restore_lost_mappings()
     entity_id = payload["data"]["id"]
     # Reject known local ambiguity before spending Linear requests or scratch
     # I/O. Authoritative removals retain their existing all-alias semantics.
@@ -66,9 +70,15 @@ async def prepare_entity(payload: dict, api_key: str, repo: Path) -> list[FileCh
                 target = checked_path(scratch, relative)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
+        if restored:
+            scratch_state = SyncState(scratch)
+            scratch_state.load()
+            for relative, owner in restored.items():
+                scratch_state.add_mapping(relative, owner)
+            scratch_state.save()
         result = await apply_webhook(payload, api_key, scratch)
         if result["action"] == "skip":
-            raise ValueError("Unsupported event retained")
+            raise RecordError("unsupported_event", "Unsupported event retained")
         owned_ids = {entity_id}
         if payload["type"] == "Project":
             owned_ids.update(result.get("related_entity_ids", []))
@@ -80,8 +90,9 @@ async def prepare_entity(payload: dict, api_key: str, repo: Path) -> list[FileCh
                     p not in before and checked_path(repo, p).is_file()
                     for p in state.get_paths(child_id)
                 ):
-                    raise ValueError(
-                        "Unprepared child aliases require explicit resolution"
+                    raise RecordError(
+                        "unprepared_copies",
+                        "Unprepared child aliases require explicit resolution",
                     )
         after = {
             p.relative_to(scratch).as_posix(): p.read_bytes()
@@ -95,13 +106,18 @@ async def prepare_entity(payload: dict, api_key: str, repo: Path) -> list[FileCh
             if relative.startswith("linear/") and owner and owner not in owned_ids:
                 if before.get(relative) == after.get(relative):
                     continue
-                raise ValueError("Rendered path belongs to another entity")
+                raise RecordError(
+                    "path_taken", "Rendered path belongs to another entity"
+                )
             if (
                 relative.startswith("linear/")
                 and owner is None
                 and (repo / relative).exists()
             ):
-                raise ValueError("Refusing to overwrite an unmapped mirror file")
+                raise RecordError(
+                    "unmapped_file_in_the_way",
+                    "Refusing to overwrite an unmapped mirror file",
+                )
             content = after.get(relative)
             if before.get(relative) != content:
                 changes.append(FileChange(relative, content))
