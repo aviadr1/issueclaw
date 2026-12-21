@@ -13,8 +13,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from markdown_it import MarkdownIt
+
 from issueclaw import s3_hosting
 from issueclaw.report_evidence import compact_discussions, gh_json
+from issueclaw.slack_canvas_images import embedded_images
 
 
 def discover_routes(base, text, files):
@@ -103,6 +106,12 @@ def validate_report(manifest, plan, markdown):
                     )
     if manifest["captures"] and not selected_images:
         raise ValueError("A visual report cannot exclude every captured image")
+    # Publishing uploads only captured files, so any other image must fail here,
+    # while the draft can still be repaired.
+    hosted = {c.get("hosted_url") for c in manifest["captures"]}
+    for url in embedded_images(MarkdownIt().parse(markdown)):
+        if url not in hosted:
+            raise ValueError(f"Embedded image is not a captured one: {url}")
 
 
 def commits(repo, number):
