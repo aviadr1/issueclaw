@@ -52,7 +52,8 @@ async def test_handoff_clicks_render_distinct_states_and_description_is_not_a_ca
                 "number": 42,
                 "repository": "acme/app",
                 "head_sha": "head",
-                "routes": [url, url + "legacy"],
+                "routes": [url, url + "legacy", url + "extra"],
+                "named_routes": [url, url + "legacy"],
             }
         ],
     )
@@ -66,6 +67,7 @@ async def test_handoff_clicks_render_distinct_states_and_description_is_not_a_ca
                     {
                         "preview_hosts": ["127.0.0.1"],
                         "states_per_preview": 3,
+                        "max_previews": 2,
                         "record_walkthroughs": True,
                     },
                     tmp_path,
@@ -80,6 +82,8 @@ async def test_handoff_clicks_render_distinct_states_and_description_is_not_a_ca
     assert manifest["previews"][0]["status"] == "captured"
     assert manifest["previews"][1]["status"] == "unsupported"
     assert "page loaded" in manifest["previews"][1]["error"].lower()
+    # The page beyond the limit is accounted for, and the report still arrives.
+    assert manifest["previews"][2]["status"] == "not_selected"
     assert len(manifest["previews"][0]["screens"]) == 3
     images = [c for c in manifest["captures"] if c["kind"] != "video"]
     assert [c["state_url"].split("#/")[-1] for c in images] == [

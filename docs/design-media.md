@@ -66,7 +66,13 @@ Source entrypoints are inferred from changed static `public/*/index.html` files,
 `routes` entries keyed by `owner/repo#number`, with paths relative to the preview
 root. Sites without a supported screen list are reported as unavailable for
 automatic capture. New authors must be added to the consumer configuration.
-The default budget is 40 preview routes, configurable with `max_previews`.
+
+At most 40 preview routes are opened, configurable with `max_previews`. More than
+that is not an error: open prototype PRs pile up, and a report must not stop because
+of it. Previews that a PR names in its description or comments, or else its first one,
+come before pages found only through changed files; within each group, the newest work
+comes first. The
+rest stay in the manifest as `not_selected`.
 
 GitHub and AWS credentials stay in their request processes. The browser uses a
 fresh unauthenticated context, no saved session, and never clicks purchase, send,
