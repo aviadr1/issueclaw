@@ -27,7 +27,7 @@ benefits into shipped/production results. Distinguish fact, concern and unknown.
 
 Keep ONE compact research.md: questions with evidence-backed answers, pinned
 file/line links, source excerpts, alternatives/counterexamples, explicit unknowns,
-and the advisor's findings/resolutions. Do not repeat it in questions.md,
+and your preflight findings/resolutions. Do not repeat it in questions.md,
 narrative.md and multiple retrospective essays. This is a reusable handoff,
 not a narrative of your investigation.
 
@@ -58,8 +58,10 @@ The end headline must be at most 12 words, the sub line at most 14 words.
 The whole thank-you should fit in 16 words; use "proposing ..." where appropriate.
 
 Give a Haiku cold reader ONLY the captions. Ask it to explain the system, change
-and takeaway back. Then give the Opus advisor the compact script, pinned claims,
-unknowns and cold-read findings for one factual/narrative preflight. Resolve all
+and takeaway back. Then do one factual/narrative preflight yourself, as a skeptical
+reviewer: open the pinned source behind every caption and number again, look for a
+claim it does not support, a missing qualifier or counterexample, and a step the cold
+reader misunderstood. Judge what the sources say, not what you remember. Resolve all
 warranted findings together and record remaining unknowns. Do this BEFORE handing
 the script to the visual author. Actual-frame, final filmstrip, motion and audio
 reviews happen later and are not replaced by this factual check.

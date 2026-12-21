@@ -1337,12 +1337,10 @@ def validate_output(out, *, strict=False):
     if info.get("review_video"):
         lessons.select_topics(out, 1, review=True)
         selection = json.loads((out / "selection-audit.json").read_text())
-        if not isinstance(selection.get("candidates"), list) or not selection.get(
-            "advisor_summary"
-        ):
-            raise ValueError(
-                "selection audit needs candidates and an advisor decision summary"
-            )
+        # Drafts from before the rename are still resumed and previewed.
+        summary = selection.get("decision_summary") or selection.get("advisor_summary")
+        if not isinstance(selection.get("candidates"), list) or not summary:
+            raise ValueError("selection audit needs candidates and a decision summary")
         for candidate in selection["candidates"]:
             if any(
                 not candidate.get(key)
@@ -1552,7 +1550,6 @@ def generate(out, prompt, revision_notes=""):
             log_name.removesuffix(".log"),
             text,
             lessons.MODEL,
-            lessons.ADVISOR,
             lessons.SUBAGENT,
         )
         log_path = out / log_name
@@ -1570,8 +1567,6 @@ def generate(out, prompt, revision_notes=""):
                             "--dangerously-skip-permissions",
                             "--model",
                             lessons.MODEL,
-                            "--advisor",
-                            lessons.ADVISOR,
                             # Sonnet's default today; named so a new default can't drift.
                             "--effort",
                             "medium",

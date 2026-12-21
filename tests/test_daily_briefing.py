@@ -848,7 +848,6 @@ def test_text_generation_passes_tracing_and_keeps_cost_receipts(monkeypatch, tmp
         assert args[-2:] == ["--session-id", "new"]
         for option, value in {
             "--model": "claude-sonnet-5-6",
-            "--advisor": "claude-opus-5-6",
             "--effort": "medium",
         }.items():
             assert args[args.index(option) + 1] == value
@@ -865,18 +864,6 @@ def test_text_generation_passes_tracing_and_keeps_cost_receipts(monkeypatch, tmp
             "reported_cost_usd"
         ]
         == 0.5
-    )
-
-
-def test_advisor_opt_in_reaches_the_text_generator(monkeypatch, tmp_path):
-    """The CLI drops its advisor unless this variable survives to the subprocess."""
-    prompt = prepared_draft(tmp_path)
-    monkeypatch.setenv("CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR", "1")
-    seen = []
-    monkeypatch.setattr(daily.subprocess, "run", lambda args, **kw: seen.append(kw))
-    daily.generate(tmp_path, prompt)
-    assert seen and all(
-        kw["env"]["CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR"] == "1" for kw in seen
     )
 
 
@@ -1519,3 +1506,24 @@ def test_operator_notes_revise_a_valid_canvas_preview(monkeypatch, tmp_path):
         .read_text(encoding="utf-8")
         .startswith("A corrected full report.")
     )
+
+
+@pytest.mark.parametrize("key", ["decision_summary", "advisor_summary", None])
+def test_selection_audit_needs_a_decision_summary_under_its_new_or_old_name(
+    tmp_path, key
+):
+    canvas_draft(tmp_path)
+    daily.configure_delivery(
+        tmp_path,
+        {"delivery_format": "canvas", "learning_videos": {"review": True}},
+    )
+    daily.write_json(
+        tmp_path / "review-selection.json", {"pr": None, "reason": "None waiting"}
+    )
+    audit = {"candidates": [], **({key: "Why this won"} if key else {})}
+    daily.write_json(tmp_path / "selection-audit.json", audit)
+    if key:
+        assert daily.validate_output(tmp_path)
+    else:
+        with pytest.raises(ValueError, match="decision summary"):
+            daily.validate_output(tmp_path)

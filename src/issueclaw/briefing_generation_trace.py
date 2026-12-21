@@ -183,5 +183,5 @@ def cost_metrics(out: Path) -> dict:
         "cost_complete": complete,
         "reported_cost_usd": sum(known) if complete else None,
         "known_cost_subtotal_usd": sum(known),
-        "cost_basis": "Claude CLI final result per invocation, including CLI-managed subagents/advisor; not an invoice. Missing results are unknown, never zero.",
+        "cost_basis": "Claude CLI final result per invocation, including CLI-managed subagents; not an invoice. Missing results are unknown, never zero.",
     }

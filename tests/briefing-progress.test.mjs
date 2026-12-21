@@ -21,14 +21,14 @@ test('progress measures tool waits separately and never emits prompt or tool pay
   assert.ok(!JSON.stringify(final).match(/SECRET|secret-topic|private/));
 });
 
-test('message parts count usage once and a pending advisor remains visible', () => {
+test('message parts count usage once and a pending tool remains visible', () => {
   const p = new Progress(0);
   const event = {type: 'assistant', message: {id: 'same', usage: {output_tokens: 10}, content: []}};
   p.accept(event, 1000); p.accept(event, 1000);
-  p.accept({type: 'assistant', message: {content: [{type: 'server_tool_use', id: 'advisor', name: 'advisor', input: {prompt: 'secret'}}]}}, 2000);
-  assert.equal(p.snapshot(5000).activity, 'advisor');
+  p.accept({type: 'assistant', message: {content: [{type: 'server_tool_use', id: 'look', name: 'Read', input: {file_path: 'secret.png'}}]}}, 2000);
+  assert.equal(p.snapshot(5000).activity, 'visual_review');
   assert.equal(p.snapshot(5000).reported_output_tokens, 10);
-  p.accept({type: 'assistant', message: {content: [{type: 'advisor_tool_result', tool_use_id: 'advisor', content: 'private'}]}}, 6000);
+  p.accept({type: 'assistant', message: {content: [{type: 'tool_result', tool_use_id: 'look', content: 'private'}]}}, 6000);
   assert.equal(p.snapshot(7000).activity, 'model');
 });
 
@@ -155,10 +155,10 @@ test('final review recovery has its own live phase and process duration', async 
   try {
     const dir = join(root, 'learnings/1');
     mkdirSync(dir, {recursive: true});
-    writeFileSync(join(dir, 'final-review-1.log'), JSON.stringify({type: 'assistant', message: {content: [{type: 'server_tool_use', id: 'review', name: 'advisor'}]}}) + '\n');
+    writeFileSync(join(dir, 'final-review-1.log'), JSON.stringify({type: 'assistant', message: {content: [{type: 'tool_use', id: 'review', name: 'Read', input: {file_path: 'sheet-01.png'}}]}}) + '\n');
     writeFileSync(join(dir, 'final-review-1.timing.json'), JSON.stringify({started_at: new Date(1000).toISOString(), status: 'running'}));
     const phase = (await observe(root, new Map(), 11000))[0].phases['final-review-1'];
-    assert.equal(phase.activity, 'advisor');
+    assert.equal(phase.activity, 'visual_review');
     assert.equal(phase.elapsed_seconds, 10);
   } finally { rmSync(root, {recursive: true, force: true}); }
 });
@@ -173,42 +173,12 @@ test('queued notifications do not double cumulative API counters', () => {
   assert.equal(progress.snapshot(2000).turns, 84);
 });
 
-test('lead continuation retires an unresolved advisor wait without completing helpers or fabricating its duration', () => {
-  const progress = new Progress(0);
-  progress.accept({type: 'assistant', message: {id: 'launch', content: [{type: 'tool_use', id: 'worker-launch', name: 'Agent', input: {subagent_type: 'general-purpose'}}]}}, 1000);
-  progress.accept({type: 'user', message: {content: [{type: 'tool_result', tool_use_id: 'worker-launch'}]}}, 1100);
-  progress.accept({type: 'system', subtype: 'task_started', task_type: 'local_agent', task_id: 'worker', tool_use_id: 'worker-launch'}, 1200);
-  progress.accept({type: 'assistant', message: {id: 'first', content: [{type: 'server_tool_use', id: 'orphan', name: 'advisor'}]}}, 2000);
-  progress.accept({type: 'assistant', parent_tool_use_id: 'worker-launch', message: {id: 'worker-message', content: [{type: 'tool_use', id: 'worker-read', name: 'Read'}]}}, 3000);
-  assert.equal(progress.snapshot(4000).activity, 'advisor');
-  progress.accept({type: 'user', parent_tool_use_id: 'worker-launch', message: {content: [{type: 'tool_result', tool_use_id: 'worker-read'}]}}, 4500);
-  progress.accept({type: 'assistant', message: {id: 'retry', content: [{type: 'server_tool_use', id: 'returned', name: 'advisor'}]}}, 5000);
-  progress.accept({type: 'assistant', message: {id: 'retry', content: [{type: 'advisor_tool_result', tool_use_id: 'returned', content: 'redacted'}]}}, 7000);
-  progress.accept({type: 'assistant', message: {id: 'retry', content: [{type: 'tool_use', id: 'edit', name: 'Edit', input: {new_string: 'PRIVATE'}}]}}, 8000);
-  const resumed = progress.snapshot(9000);
-  assert.equal(resumed.activity, 'writing');
-  assert.equal(resumed.activity_seconds, 1);
-  assert.equal(resumed.unresolved_advisor_calls, 1);
-  assert.equal(resumed.tool_seconds.advisor, 2);
-  assert.deepEqual(resumed.active_helpers, [{worker: 'general-purpose', elapsed_seconds: 8}]);
-  assert.equal(resumed.completed_helpers, 0);
-  assert.ok(!JSON.stringify(resumed).includes('PRIVATE'));
-  progress.accept({type: 'user', message: {content: [{type: 'tool_result', tool_use_id: 'edit'}]}}, 10000);
-  assert.equal(progress.snapshot(11000).activity, 'model');
-  progress.accept({type: 'assistant', message: {content: [{type: 'advisor_tool_result', tool_use_id: 'orphan', content: 'redacted'}]}}, 12000);
-  const late = progress.snapshot(13000);
-  assert.equal(late.activity, 'model');
-  assert.equal(late.unresolved_advisor_calls, 0);
-  assert.equal(late.tool_seconds.advisor, 12);
-  assert.equal(late.active_helpers.length, 1);
-});
-
-test('lead tools preserve a worker advisor and a concurrent advisor in the same message', () => {
+test('the oldest unfinished tool is the visible activity, whoever started it', () => {
   for (const parent_tool_use_id of ['worker-launch', undefined]) {
     const progress = new Progress(0);
-    progress.accept({type: 'assistant', parent_tool_use_id, message: {id: parent_tool_use_id ? 'worker-message' : 'parallel', content: [{type: 'server_tool_use', id: 'review', name: 'advisor'}]}}, 1000);
-    progress.accept({type: 'assistant', message: {id: 'parallel', content: [{type: 'tool_use', id: 'edit', name: 'Edit'}]}}, 2000);
-    assert.equal(progress.snapshot(3000).activity, 'advisor');
+    progress.accept({type: 'assistant', parent_tool_use_id, message: {id: 'first', content: [{type: 'tool_use', id: 'look', name: 'Read', input: {file_path: 'sheet-01.png'}}]}}, 1000);
+    progress.accept({type: 'assistant', message: {id: 'second', content: [{type: 'tool_use', id: 'edit', name: 'Edit'}]}}, 2000);
+    assert.equal(progress.snapshot(3000).activity, 'visual_review');
     assert.equal(progress.snapshot(3000).activity_seconds, 2);
   }
 });

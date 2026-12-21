@@ -368,25 +368,10 @@ def test_caller_instructions_reach_the_agent(tmp_path, monkeypatch):
     args, options = seen[0]
     assert args[2].endswith("Use our house style.")
     assert args[args.index("--model") + 1] == "claude-sonnet-5-6"
-    assert args[args.index("--advisor") + 1] == "claude-opus-5-6"
     assert args[args.index("--effort") + 1] == "high"
     assert options["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "claude-haiku-5-5"
     request = json.loads((tmp_path / "agent.request.json").read_text())
     assert request["model"] == "claude-sonnet-5-6"
-    assert request["advisor"] == "claude-opus-5-6"
-
-
-def test_advisor_opt_in_reaches_the_agent(tmp_path, monkeypatch):
-    """The CLI drops its advisor unless this variable survives to the subprocess."""
-    prompt = briefing(tmp_path)
-    seen = []
-    monkeypatch.setattr(lessons.subprocess, "run", lambda args, **kw: seen.append(kw))
-    lessons.run_agent(
-        prompt, tmp_path, tmp_path, {"CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR": "1"}
-    )
-    assert seen and all(
-        kw["env"]["CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR"] == "1" for kw in seen
-    )
 
 
 def test_rules_go_before_the_closing_invitation_in_title_summaries():
@@ -661,7 +646,7 @@ def test_trace_key_is_only_passed_in_environment_and_sessions_are_separate(
     assert "private-key" not in (tmp_path / "research.request.json").read_text()
 
 
-def test_author_keeps_advisor_review_without_chapter_delegation(tmp_path, monkeypatch):
+def test_only_the_researcher_may_delegate(tmp_path, monkeypatch):
     prompt = Path(lessons.__file__).parent / "prompts/learning-video.md"
     calls = []
     monkeypatch.setattr(
@@ -672,7 +657,6 @@ def test_author_keeps_advisor_review_without_chapter_delegation(tmp_path, monkey
     assert "--disallowedTools" not in research
     assert "--agents" not in author
     assert author[author.index("--disallowedTools") + 1] == "Agent"
-    assert author[author.index("--advisor") + 1] == lessons.ADVISOR
     assert (
         json.loads((tmp_path / "research.request.json").read_text())["subagents"]
         == "claude-haiku-5-5"
@@ -730,7 +714,6 @@ def test_missing_final_review_retries_without_discarding_rendered_work(
     assert len(calls) == 3
     for args in calls:
         assert args[args.index("--disallowedTools") + 1] == "Agent"
-        assert args[args.index("--advisor") + 1] == lessons.ADVISOR
     assert "Complete the missing final visual review" in calls[1][2]
     assert "Complete the missing final visual review" in calls[2][2]
     assert (tmp_path / "video.mp4").read_bytes() == b"preserved rendered work"
