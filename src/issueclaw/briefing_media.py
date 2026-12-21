@@ -91,9 +91,7 @@ def host(out, bucket, prefix, public_base, run_id, attempt, put=s3_hosting.put):
         if not lesson.get("video"):
             continue
         # Dozens of small stills: each upload is a separate AWS CLI start.
-        names = [
-            path.relative_to(out).as_posix() for path in selected(out, lesson)
-        ]
+        names = [path.relative_to(out).as_posix() for path in selected(out, lesson)]
         with ThreadPoolExecutor(max_workers=UPLOADS) as pool:
             urls = pool.map(
                 lambda rel: put(out / rel, bucket, f"{root}/{rel}", public_base), names

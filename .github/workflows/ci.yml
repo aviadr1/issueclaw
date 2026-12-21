@@ -49,6 +49,23 @@ jobs:
             const directory = mkdtempSync(join(tmpdir(), 'briefing-progress-ci-'));
             const result = await supervise(directory, [process.execPath, '-e', 'process.stdout.write("progress smoke test")']);
             if (result !== 0) core.setFailed('Progress supervisor did not preserve success');
+  briefing-tools:
+    # The daily briefing promises to run on any Linux x64 runner, so set it up once on
+    # a bare image that lacks Python, gh and sudo.
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    timeout-minutes: 10
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq git curl ca-certificates
+      - uses: actions/checkout@v6
+        with:
+          path: .briefing-tools
+      - uses: ./.briefing-tools/.github/actions/briefing-tools
+      - run: |
+          gh --version
+          /tmp/briefing-venv/bin/python -m issueclaw.briefing_preflight --help
+  pin-probe:
+    uses: ./.github/workflows/pin-probe.yml
   webhook-inbox:
     runs-on: ubuntu-latest
     steps:

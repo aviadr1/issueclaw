@@ -36,8 +36,10 @@ recoverable using the supplied configuration. Report generation reads the
 title, audience and editorial settings from `window.json`; lesson research receives
 the same title and audience in `topic.json`.
 
-Evidence uploads preserve tracing logs and receipts but exclude `langsmith_queue`
-directories. Those live spool files can disappear while an artifact is being zipped.
+Evidence uploads preserve tracing logs and receipts but exclude everything the tracing
+plugin may still be deleting: `langsmith_queue` directories, half-written
+`*.state.tmp` files, and `*.lock` and `*.lock.staging` files beside the state file.
+Any of them can disappear while an artifact is being zipped, which fails the upload.
 
 Keep one scheduled workflow caller per team, each using the same pinned reusable
 workflow and tooling revision. Give each team its own publication concurrency
@@ -106,8 +108,11 @@ video/lesson replacement is a publication gate, not another draft-repair loop.
 In titles mode, the previous successful invitation is checkpointed, and
 repeating it blocks validation for a focused revision. Pending artifacts retain
 their original message and invitation. Keep company
-configuration in the caller. Pin both the reusable workflow and `tooling-ref` to
-the same reviewed issueclaw commit. Required secrets are `REPOS_READ_TOKEN`,
+configuration in the caller. Pin the reusable workflow to a reviewed issueclaw commit
+in `uses:` and leave `tooling-ref` out: the workflow then runs its scripts from that
+same commit (`job.workflow_sha`), so a version bump has one line to change. Set
+`tooling-ref` only to try other tooling deliberately, or on GitHub Enterprise Server,
+which does not provide that value. Required secrets are `REPOS_READ_TOKEN`,
 `ANTHROPIC_API_KEY`, and `SLACK_BOT_TOKEN`. The caller's `GITHUB_TOKEN` needs
 `contents: write` and `actions: read` for checkpoints and recovery artifacts.
 The existing Slack bot needs membership and posting permission in the destination.
@@ -195,8 +200,43 @@ or ambiguous, the process stops rather than blindly duplicating a message. An
 operator must inspect the thread and repair that intent on the state branch with the
 verified timestamp, or clear it only after verifying no message was accepted. An
 explicit Slack rejection is safe to retry. Expired/unavailable artifacts block
-recovery; artifact retention is 90 days. GitHub workflow failures remain visible in
-Actions. No extra failure message is posted to the team channel.
+recovery; artifact retention is 90 days.
+
+## When a briefing does not go out
+
+A publishing run that ends without a delivered briefing posts one short apology in
+the briefing's own channel, with the likely reason and a link to the run. The
+`apologize` job asks only whether `publish` reported `delivered=true`:
+
+| How the run ended | Apology |
+| --- | --- |
+| A job failed, timed out, was cancelled or was skipped before delivery | Yes |
+| The date plan itself failed | Yes, unless the date is in `skip_scheduled_dates` |
+| Delivered, but an optional part failed (`degraded`) | No |
+| Preview (`post-to-slack: false`) | No |
+| Scheduled run on a date in `skip_scheduled_dates` | No |
+
+GitHub reports a timed-out job as cancelled. A failed job keeps the outputs its steps
+already wrote; a skipped job or a lost runner has none. If the runner disappears just
+after delivery, the run can therefore apologize for a briefing that did arrive.
+
+The reason comes from the `failure_category` of the job that failed, or `unknown`. The
+report date is the cutoff's date in the configured timezone, and the name is the
+config's `title`. A watchdog that should recognize the same apology must use that exact
+title as its report name. The job runs from the checkout with the standard library
+only, because a broken dependency install may be the reason it is needed. It cannot
+cover a run that never started, an unreadable configuration, or an unavailable
+runner; use a separate watchdog on another schedule for those.
+
+Before collecting evidence, `plan` sends one tiny request to the cheapest model.
+Spend limits belong to the organization or workspace, not to a model, so its answer
+holds for the whole key. A reached usage limit (`ai_usage_limit`) or a rejected key
+(`ai_error`) stops the run within about a minute. Outages, rate limits and unfamiliar
+answers only warn, since later retries may succeed. A run that resumes today's
+unfinished briefing, or finds it already delivered, needs no model and is not checked.
+
+After delivery, nothing in the publish job can fail the run: PR comments and receipt
+uploads are bounded, best effort and reported as warnings.
 
 The generator is given no Slack token or write credentials. It must not change
 issues, deployments or the source mirror. Evidence and generated messages are
@@ -297,8 +337,8 @@ last 60) and passed to the next briefing as `window.json` `previous_lessons`, so
 it doesn't teach the same lesson twice.
 
 After the briefing is drafted, the `learn` command gives each of those lessons (up
-to the limit) to a separate agent: Claude Sonnet 5.5 (`claude-sonnet-5-5`) at high
-effort, with an Opus 5.5 advisor, Haiku subagents and a 60-minute cap. The agent
+to the limit) to a separate agent: Claude Sonnet 5.6 (`claude-sonnet-5-6`) at high
+effort, with an Opus 5.6 advisor, Haiku 5.5 subagents and a 60-minute cap. The agent
 gets the briefing's draft (`draft.md`) and any review comments it cites
 (`comments.json`), digs into the PRs and code with read-only GitHub access, then
 writes `learnings/<n>/learning.md` (three or four short paragraphs, e.g. Problem /
@@ -393,18 +433,40 @@ does not duplicate the follow-up. Formatting and split repairs cannot be combine
 
 ## Readable videos, selection audits and review walkthroughs
 
-The Sonnet 5.5 report runner now uses `--advisor claude-opus-5-5` and
-`CLAUDE_CODE_SUBAGENT_MODEL=haiku`. The Sonnet 5.5 video researcher also uses
-`--advisor claude-opus-5-5`, high effort, and Haiku for bounded source extraction and
+The report runner uses `claude-sonnet-5-6` with `--advisor claude-opus-5-6` and
+`CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5`. The video researcher also uses
+`claude-sonnet-5-6` with `--advisor claude-opus-5-6`, high effort, and Haiku for bounded source extraction and
 a cold-viewer test: a Haiku subagent sees only the caption script and must explain
 the lesson back before the video is built. Candidate comparisons and advisor
 conclusions are concise decision records; they do not claim to expose hidden
 model reasoning. The generator writes `selection-audit.json` comparing reuse,
 evidence, tradeoffs and why each candidate won or lost across the merged work.
 
-The reusable workflow accepts `generation-runner` (default `ubuntu-latest`) so
-consumers can select a larger existing runner for research/rendering. Planning and
-publishing keep standard runners. Runner traces include CPU count and runner name.
+### Runners and pinned tools
+
+`runner` (default `ubuntu-24.04`) is the label for every light job; `generation-runner`
+selects a larger one for research and rendering, and follows `runner` when empty. Any
+Linux x64 label works if it has bash, git, curl, tar and, for videos, root or `sudo`
+with `apt`. Use an explicit image label: `ubuntu-latest` changes operating system
+without a commit. A custom label's image is chosen where that runner is defined, so
+`runner-<run>-<attempt>.json` records the image, CPU count, runner and tool versions.
+
+| Tool | Where its version comes from |
+| --- | --- |
+| Python packages | the committed `uv.lock` |
+| uv, Python 3.12, minimum GitHub CLI | `.github/actions/briefing-tools` |
+| Claude Code CLI | `CLAUDE_CODE_VERSION` in the workflow |
+| Node 22, ffmpeg, browser libraries | Node release line; the image's apt. System packages are installed only when missing |
+
+The CLI is pinned to 2.1.354, the first release that knows `claude-sonnet-5-6` and
+`claude-opus-5-6`. Claude Code's advisor is deprecated and turns off for Console accounts on
+**2027-01-05**. The workflow sets `CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR=1`, which keeps
+it working in 2.1.353 and later, because the video review gate requires advisor calls.
+Before removing the variable or the advisor, change that gate.
+
+A run that only resumes an unfinished briefing skips Node, the CLI, the video kit,
+ffmpeg and every model step. Generation still checks out full history, because ticket
+evidence reads 30 days of it with `git log`.
 
 Optional caller settings under `learning_videos`:
 
@@ -435,10 +497,10 @@ Optional caller settings under `learning_videos`:
   but does not upload that clip to Slack.
 - `attach_to_prs: true` posts one comment per video/source PR with the video
   uploaded and embedded as a native player (`gh pr comment --attach`, GitHub CLI
-  2.99+; the publish job installs a pinned, checksum-verified release when the
+  2.99+; the setup step installs a pinned, checksum-verified release when the
   runner's is older), plus links to the hosted review page, the team Slack post
   and the generation run. If the upload fails, the comment links the hosted video
-  (or the Slack post) instead and the step fails visibly; a rerun finds the
+  (or the Slack post) instead and the run shows a warning; a rerun finds the
   comment by its marker and does not post again. Review videos attach only to
   their selected PR and refuse a changed head or closed/draft state. Lesson videos
   attach to the PR URLs cited as sources in configured repos.
@@ -448,7 +510,7 @@ An optional `PR_COMMENT_TOKEN` needs write access on the source repositories:
 GitHub requires it to upload media, and only accepts OAuth or classic personal
 access tokens for uploads (fine-grained tokens are not documented to work). It falls back to `REPOS_READ_TOKEN`, which must have that write scope
 for this feature despite its historical name. Generation still receives only the
-existing read token. Missing access fails the attachment step visibly and leaves
+existing read token. Missing access leaves a warning on the green run and
 per-target receipts, while the already delivered Slack briefing is preserved.
 Rerun the publish job to recover: comments are found by authenticated author and
 video-hash marker, so even an accepted write with a lost response is not duplicated.
@@ -525,7 +587,7 @@ is configured, the workflow queries the private project for each session's root
 and saves `text-traces/langsmith-traces.json`; receipt creation alone does not
 prove ingestion. Production verification is best effort and does not block delivery.
 Tracing state is excluded from evidence immutability checks and transient
-`langsmith_queue` files are excluded from artifact uploads.
+queue, temporary and lock files are excluded from artifact uploads.
 
 `generation-metrics.json` records one final Claude CLI result per generation or
 repair log, including CLI-managed helpers/advisor. These are CLI estimates, not
