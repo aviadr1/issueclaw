@@ -31,7 +31,14 @@ def test_standalone_planner_reads_defaults_without_installed_dependencies(tmp_pa
         text=True,
         env=dict(os.environ, PYTHONTZPATH=str(files("tzdata") / "zoneinfo")),
     )
-    assert result.stdout == "enabled=true\ncutoff=\n"
+    lines = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    assert lines.pop("date")
+    assert lines == {
+        "enabled": "true",
+        "cutoff": "",
+        "channel": "",
+        "title": "Daily learning briefing",
+    }
 
 
 @pytest.mark.parametrize(

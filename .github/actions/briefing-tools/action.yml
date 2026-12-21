@@ -1,0 +1,25 @@
+name: Set up the briefing tools
+description: >-
+  Python with the locked dependencies in /tmp/briefing-venv, plus a GitHub CLI.
+  Works on any Linux x64 runner that has bash, git, curl and tar.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+    - uses: astral-sh/setup-uv@v6
+      with:
+        version: '0.14.0'
+        # Restoring this small cache takes longer than downloading the wheels.
+        enable-cache: false
+    - name: Install the locked Python dependencies
+      shell: bash
+      env:
+        UV_PROJECT_ENVIRONMENT: /tmp/briefing-venv
+        TOOLS: ${{ github.action_path }}/../../..
+      run: uv sync --project "$TOOLS" --locked --no-dev --no-editable --python 3.12
+    - name: Provide a GitHub CLI that can attach video to PR comments (2.99+)
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/ensure-gh.sh"

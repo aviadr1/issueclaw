@@ -7,12 +7,19 @@ on:
         type: string
         required: true
       tooling-ref:
+        description: >-
+          Commit of issueclaw to run. Leave empty to run the commit this workflow
+          is pinned to in `uses:`, so there is only one pin to update.
         type: string
-        required: true
+        default: ''
+      runner:
+        description: 'Runner label for every light job (any Linux x64 label)'
+        type: string
+        default: ubuntu-24.04
       generation-runner:
-        description: 'Runner label for report research and video rendering'
+        description: 'Runner label for report research and video rendering; empty uses `runner`'
         type: string
-        default: ubuntu-latest
+        default: ''
       post-to-slack:
         type: boolean
         default: false
@@ -87,21 +94,40 @@ permissions:
 
 jobs:
   plan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
     outputs:
       enabled: ${{ steps.plan.outputs.enabled }}
       cutoff: ${{ steps.plan.outputs.cutoff }}
+      date: ${{ steps.plan.outputs.date }}
+      tooling-ref: ${{ steps.tooling.outputs.ref }}
+      already_arrived: ${{ steps.preflight.outputs.already_arrived }}
+      failure_category: ${{ steps.preflight.outputs.failure_category }}
     steps:
+      - name: Require a tooling commit
+        env:
+          TOOLING_REF: ${{ inputs.tooling-ref || job.workflow_sha }}
+        run: |
+          # An empty ref would silently check out the default branch.
+          if [ -z "$TOOLING_REF" ]; then
+            echo '::error::GitHub did not report this workflow commit; pass tooling-ref'
+            exit 1
+          fi
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: aviadr1/issueclaw
-          ref: ${{ inputs.tooling-ref }}
+          ref: ${{ inputs.tooling-ref || job.workflow_sha }}
           path: .briefing-tools
           persist-credentials: false
+      - id: tooling
+        name: Fix one tooling commit for every job
+        run: echo "ref=$(git -C .briefing-tools rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - id: plan
         name: Resolve early cutoff or scheduled date exception
         env:
@@ -118,41 +144,53 @@ jobs:
             fi
             args+=(--early)
           fi
-          python .briefing-tools/src/issueclaw/briefing_schedule.py \
+          python3 .briefing-tools/src/issueclaw/briefing_schedule.py \
             --config "$BRIEFING_CONFIG" --event "$GITHUB_EVENT_NAME" \
-            "${args[@]}" >> "$GITHUB_OUTPUT"
+            --cutoff "$BRIEFING_CUTOFF" "${args[@]}" >> "$GITHUB_OUTPUT"
+      - uses: ./.briefing-tools/.github/actions/briefing-tools
+        if: ${{ steps.plan.outputs.enabled == 'true' }}
+      - id: preflight
+        name: Check that the AI key works and has budget
+        if: ${{ steps.plan.outputs.enabled == 'true' }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          BRIEFING_CONFIG: ${{ inputs.config }}
+          BRIEFING_CUTOFF: ${{ steps.plan.outputs.cutoff || inputs.cutoff }}
+          BRIEFING_PUBLISH: ${{ inputs.post-to-slack }}
+        run: |
+          args=()
+          if [ "$BRIEFING_PUBLISH" != 'true' ]; then args+=(--isolated); fi
+          /tmp/briefing-venv/bin/python -m issueclaw.briefing_preflight \
+            --config "$BRIEFING_CONFIG" --cutoff "$BRIEFING_CUTOFF" "${args[@]}"
 
   generate:
     needs: plan
     if: ${{ needs.plan.outputs.enabled == 'true' }}
-    runs-on: ${{ inputs.generation-runner }}
+    runs-on: ${{ inputs.generation-runner || inputs.runner }}
     timeout-minutes: 210
+    outputs:
+      failure_category: >-
+        ${{ steps.prepare.outputs.failure_category || steps.draft.outputs.failure_category
+        || steps.validate.outputs.failure_category }}
+    env:
+      # The first release that knows the 5.6 models.
+      CLAUDE_CODE_VERSION: 2.1.354
     steps:
       - uses: actions/checkout@v6
         with:
+          # Evidence reads 30 days of ticket history with git log.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: aviadr1/issueclaw
-          ref: ${{ inputs.tooling-ref }}
+          ref: ${{ needs.plan.outputs.tooling-ref }}
           path: .briefing-tools
           persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-      - name: Install reporting tools
-        run: |
-          uv venv /tmp/briefing-venv
-          uv pip install --python /tmp/briefing-venv/bin/python ./.briefing-tools
-          npm install -g @anthropic-ai/claude-code
-          sudo apt-get update -qq
-          sudo apt-get install -y ffmpeg
-      - name: Collect daily, review-history, ticket and CI evidence
+      - uses: ./.briefing-tools/.github/actions/briefing-tools
+      - id: prepare
+        name: Collect daily, review-history, ticket and CI evidence
         env:
           GH_TOKEN: ${{ secrets.REPOS_READ_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -167,19 +205,37 @@ jobs:
           if [ -n "$BRIEFING_EVIDENCE_RUN" ]; then args+=(--evidence-run-id "$BRIEFING_EVIDENCE_RUN"); fi
           /tmp/briefing-venv/bin/python -m issueclaw.daily_briefing prepare \
             --config "$BRIEFING_CONFIG" --out /tmp/daily-briefing "${args[@]}"
+      - id: work
+        name: Decide whether a new draft is needed
+        run: |
+          # A resumed or already delivered briefing skips every model step and install.
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, pathlib
+          info = json.loads(pathlib.Path('/tmp/daily-briefing/window.json').read_text())
+          print('model=' + str(not (info.get('resume') or info.get('already_posted'))).lower())
+          PY
+      - uses: actions/setup-node@v6
+        if: ${{ steps.work.outputs.model == 'true' }}
+        with:
+          node-version: '22'
+      - name: Install the pinned Claude Code CLI
+        if: ${{ steps.work.outputs.model == 'true' }}
+        run: npm install -g --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
       - name: Record reproducible runner and source versions
         env:
-          TOOLING_REF: ${{ inputs.tooling-ref }}
+          TOOLING_REF: ${{ needs.plan.outputs.tooling-ref }}
           VIDEO_KIT_REF: ${{ inputs.learning-videos-ref }}
           BRIEFING_CONFIG: ${{ inputs.config }}
           EVIDENCE_RUN_ID: ${{ inputs.evidence-run-id }}
         run: |
           python - <<'PY'
-          import json, os, pathlib, subprocess
+          import json, os, pathlib, shutil, subprocess
           out = pathlib.Path('/tmp/daily-briefing')
           versions = {key: os.environ[key] for key in ('TOOLING_REF', 'VIDEO_KIT_REF', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'EVIDENCE_RUN_ID')}
-          versions['claude'] = subprocess.check_output(['claude', '--version'], text=True).strip()
-          versions['node'] = subprocess.check_output(['node', '--version'], text=True).strip()
+          # A resumed run installs neither, so their absence is a fact to record.
+          for tool in ('claude', 'node'):
+              versions[tool] = subprocess.check_output([tool, '--version'], text=True).strip() if shutil.which(tool) else None
+          versions['image'] = ' '.join(filter(None, (os.environ.get('ImageOS'), os.environ.get('ImageVersion')))) or None
           versions['cpu_count'] = os.cpu_count()
           versions['runner_name'] = os.environ.get('RUNNER_NAME')
           attempt = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
@@ -189,6 +245,7 @@ jobs:
               (out / f'config-{attempt}.json').write_text(config.read_text())
           PY
       - name: Check out Claude session tracing
+        if: ${{ steps.work.outputs.model == 'true' }}
         continue-on-error: true
         uses: actions/checkout@v6
         with:
@@ -197,7 +254,9 @@ jobs:
           ref: c9905a91bf413fb02f8c0515ed38d813c5458eb7
           path: .briefing-tracing
           persist-credentials: false
-      - name: Write and revise learning briefing
+      - id: draft
+        name: Write and revise learning briefing
+        if: ${{ steps.work.outputs.model == 'true' }}
         env:
           BRIEFING_REVISION_NOTES: ${{ inputs.revision-notes }}
           CC_LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
@@ -212,7 +271,7 @@ jobs:
             --prompt .briefing-tools/src/issueclaw/prompts/daily-learning-briefing.md \
             --revision-notes "$BRIEFING_REVISION_NOTES"
       - name: Verify text traces when configured
-        if: always()
+        if: ${{ always() && steps.work.outputs.model == 'true' }}
         continue-on-error: true
         env:
           CC_LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
@@ -223,7 +282,7 @@ jobs:
             /tmp/briefing-venv/bin/python -c "from pathlib import Path; from issueclaw.briefing_generation_trace import verify_traces; verify_traces(Path('/tmp/daily-briefing/text-traces'))"
           fi
       - name: Preserve selection and model trace before rendering
-        if: always()
+        if: ${{ always() && steps.work.outputs.model == 'true' }}
         uses: actions/upload-artifact@v6
         with:
           name: daily-learning-selection
@@ -235,10 +294,13 @@ jobs:
             /tmp/daily-briefing/runner-*.json
             /tmp/daily-briefing/text-traces/
             !/tmp/daily-briefing/**/langsmith_queue/**
+            !/tmp/daily-briefing/**/*.state.tmp
+            !/tmp/daily-briefing/**/*.lock
+            !/tmp/daily-briefing/**/*.lock.staging
           retention-days: 90
           if-no-files-found: warn
       - name: Check out the learning video kit
-        if: ${{ inputs.learning-videos-repository != '' && inputs.learning-videos-ref != '' }}
+        if: ${{ steps.work.outputs.model == 'true' && inputs.learning-videos-repository != '' && inputs.learning-videos-ref != '' }}
         continue-on-error: true
         uses: actions/checkout@v6
         with:
@@ -247,12 +309,18 @@ jobs:
           path: .learning-videos
           token: ${{ secrets.VIDEOS_READ_TOKEN || secrets.REPOS_READ_TOKEN }}
           persist-credentials: false
+      - id: renderer
+        name: Install the video renderer
+        if: ${{ steps.work.outputs.model == 'true' && inputs.learning-videos-repository != '' && inputs.learning-videos-ref != '' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: bash .briefing-tools/tools/briefing-renderer/install.sh .learning-videos
       - name: Prepare live progress snapshots
-        if: ${{ inputs.learning-videos-repository != '' && inputs.learning-videos-ref != '' }}
+        if: ${{ steps.work.outputs.model == 'true' && inputs.learning-videos-repository != '' && inputs.learning-videos-ref != '' }}
         continue-on-error: true
         run: npm ci --prefix .briefing-tools/tools/briefing-progress --ignore-scripts --no-audit --no-fund
       - name: Enable private in-run progress artifacts
-        if: ${{ inputs.learning-videos-repository != '' && inputs.learning-videos-ref != '' }}
+        if: ${{ steps.work.outputs.model == 'true' && inputs.learning-videos-repository != '' && inputs.learning-videos-ref != '' }}
         uses: actions/github-script@v8
         with:
           script: |
@@ -260,9 +328,9 @@ jobs:
               const value = process.env[key];
               if (value) { core.setSecret(value); core.exportVariable(key, value); }
             }
-      - name: Research and render the lesson plus PR review walkthrough (Sonnet with Opus advisor)
+      - name: Research and render the lesson plus PR review walkthrough
         # Optional and fail-soft: the briefing publishes without lessons on failure.
-        if: ${{ inputs.learning-videos-repository != '' && inputs.learning-videos-ref != '' }}
+        if: ${{ steps.renderer.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 150
         env:
@@ -279,15 +347,13 @@ jobs:
           LEARNING_RENDER_WORKERS: '2'
           LEARNING_RENDER_CONCURRENCY: '4'
         run: |
-          test -f .learning-videos/src/learnings/AGENT.md
-          (cd .learning-videos && npm ci --no-audit --no-fund && npx remotion browser ensure)
           node .briefing-tools/src/issueclaw/briefing-progress.mjs /tmp/daily-briefing \
             /tmp/briefing-venv/bin/python -m issueclaw.daily_briefing learn \
             --config "$BRIEFING_CONFIG" --out /tmp/daily-briefing \
             --prompt .briefing-tools/src/issueclaw/prompts/learning-video.md \
             --videos-dir .learning-videos
       - name: Preserve work-in-progress video source after interruption
-        if: always()
+        if: ${{ always() && steps.work.outputs.model == 'true' }}
         run: |
           python - <<'PY'
           import runpy
@@ -296,7 +362,8 @@ jobs:
           trace['preserve_video_sources'](Path('.learning-videos'), Path('/tmp/daily-briefing'))
           trace['write_index'](Path('/tmp/daily-briefing'))
           PY
-      - name: Validate message and inventory coverage
+      - id: validate
+        name: Validate message and inventory coverage
         env:
           GITHUB_TOKEN: ${{ github.token }}
           BRIEFING_CONFIG: ${{ inputs.config }}
@@ -313,10 +380,16 @@ jobs:
         with:
           name: daily-learning-briefing
           # The tracing plugin removes spool files asynchronously during upload.
-          # Keep durable logs and receipts; exclude its live queue and locks.
+          # Keep durable logs and receipts; exclude its live queue, half-written
+          # state and locks, which sit beside the state file.
           path: |
             /tmp/daily-briefing/
             !/tmp/daily-briefing/**/langsmith_queue/**
+            !/tmp/daily-briefing/**/*.state.tmp
+            !/tmp/daily-briefing/**/*.lock
+            !/tmp/daily-briefing/**/*.lock.staging
+          # Mostly video and images, which do not shrink further.
+          compression-level: 1
           retention-days: 90
           if-no-files-found: error
 
@@ -325,7 +398,7 @@ jobs:
     # the agent's job never gets id-token, and this one treats the artifact as data.
     needs: [plan, generate]
     if: ${{ !cancelled() && needs.generate.result == 'success' && inputs.ci-artifact-role-arn != '' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
     continue-on-error: true
     permissions:
@@ -335,17 +408,17 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: aviadr1/issueclaw
-          ref: ${{ inputs.tooling-ref }}
+          ref: ${{ needs.plan.outputs.tooling-ref }}
           path: .briefing-tools
           persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@v6
+      - uses: ./.briefing-tools/.github/actions/briefing-tools
       - uses: actions/download-artifact@v6
         with:
           name: daily-learning-briefing
           path: /tmp/daily-briefing/
+      - name: Require the runner's AWS CLI
+        # Never install it here: anything run in this job can mint the credentials.
+        run: command -v aws || { echo '::warning::No AWS CLI on this runner; review media is not hosted'; exit 1; }
       - name: Assume the repository's CI artifact upload role
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5
         with:
@@ -358,8 +431,6 @@ jobs:
           ARTIFACT_PREFIX: ${{ inputs.ci-artifact-prefix }}
           ARTIFACT_PUBLIC_BASE: ${{ inputs.ci-artifact-public-base }}
         run: |
-          uv venv /tmp/briefing-venv
-          uv pip install --python /tmp/briefing-venv/bin/python ./.briefing-tools
           index=$(/tmp/briefing-venv/bin/python -m issueclaw.daily_briefing host-media \
             --out /tmp/daily-briefing \
             --bucket "$ARTIFACT_BUCKET" --prefix "$ARTIFACT_PREFIX" \
@@ -378,8 +449,12 @@ jobs:
     needs: [plan, generate, host-media]
     # Hosting is optional: publish whether it succeeded, failed or was skipped.
     if: ${{ !cancelled() && inputs.post-to-slack && needs.generate.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    outputs:
+      delivered: ${{ steps.publish.outputs.delivered }}
+      degraded: ${{ steps.publish.outputs.degraded }}
+      failure_category: ${{ steps.publish.outputs.failure_category }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -387,13 +462,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: aviadr1/issueclaw
-          ref: ${{ inputs.tooling-ref }}
+          ref: ${{ needs.plan.outputs.tooling-ref }}
           path: .briefing-tools
           persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - uses: astral-sh/setup-uv@v6
+      - uses: ./.briefing-tools/.github/actions/briefing-tools
       - uses: actions/download-artifact@v6
         with:
           name: daily-learning-briefing
@@ -404,30 +476,20 @@ jobs:
         with:
           name: daily-learning-media
           path: /tmp/daily-briefing/
-      - name: Publish or resume Slack thread
+      - id: publish
+        name: Publish or resume Slack thread
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           BRIEFING_CONFIG: ${{ inputs.config }}
         run: |
-          uv venv /tmp/briefing-venv
-          uv pip install --python /tmp/briefing-venv/bin/python ./.briefing-tools
           /tmp/briefing-venv/bin/python -m issueclaw.daily_briefing publish \
             --config "$BRIEFING_CONFIG" --out /tmp/daily-briefing
-      - name: Use a GitHub CLI that can attach video to PR comments (2.99+)
-        run: |
-          set -euo pipefail
-          have=$(gh --version | head -1 | awk '{print $3}')
-          if printf '%s\n%s\n' 2.99.0 "$have" | sort -V -C; then
-            echo "gh $have can attach video"
-            exit 0
-          fi
-          v=2.102.0
-          curl -fsSLo /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v$v/gh_${v}_linux_amd64.tar.gz"
-          echo "bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386  /tmp/gh.tgz" | sha256sum -c -
-          tar -xzf /tmp/gh.tgz -C /tmp
-          echo "/tmp/gh_${v}_linux_amd64/bin" >> "$GITHUB_PATH"
-      - name: Attach published videos to their source PRs
+      # The briefing is delivered: nothing below may turn the run red.
+      - id: attach
+        name: Attach published videos to their source PRs
+        continue-on-error: true
+        timeout-minutes: 10
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ secrets.PR_COMMENT_TOKEN || secrets.REPOS_READ_TOKEN }}
@@ -435,8 +497,13 @@ jobs:
         run: |
           /tmp/briefing-venv/bin/python -m issueclaw.daily_briefing attach-pr-videos \
             --config "$BRIEFING_CONFIG" --out /tmp/daily-briefing
+      - name: Say when the PR comments are incomplete
+        if: ${{ !cancelled() && steps.attach.outcome == 'failure' }}
+        run: echo '::warning::The briefing was delivered, but not every video reached its PR. Rerun this job to retry; comments are never duplicated.'
       - name: Preserve publication and PR attachment receipts
         if: always()
+        continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@v6
         with:
           name: daily-learning-briefing-delivery
@@ -445,3 +512,61 @@ jobs:
             /tmp/daily-briefing/pr-video-delivery.json
           retention-days: 90
           if-no-files-found: warn
+
+  apologize:
+    # Readers are told whenever a publishing run ends without a delivered briefing.
+    # This asks only "was it delivered?", never how a job ended: a failed, timed-out,
+    # cancelled or skipped job, or a lost runner, all leave `delivered` unset.
+    needs: [plan, generate, host-media, publish]
+    if: >-
+      ${{ always() && inputs.post-to-slack && needs.plan.outputs.enabled != 'false'
+      && needs.plan.outputs.already_arrived != 'true' && needs.publish.outputs.delivered != 'true' }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: aviadr1/issueclaw
+          ref: ${{ needs.plan.outputs.tooling-ref || inputs.tooling-ref || job.workflow_sha }}
+          path: .briefing-tools
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        # Best effort: the runner's own Python usually works too.
+        continue-on-error: true
+        with:
+          python-version: '3.12'
+      - name: Say sorry in the report's channel
+        # Standard library only: broken dependency installs may be why we are here.
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          BRIEFING_CONFIG: ${{ inputs.config }}
+          BRIEFING_CUTOFF: ${{ needs.plan.outputs.cutoff || inputs.cutoff }}
+          PLANNED: ${{ needs.plan.outputs.enabled }}
+          PLANNED_DATE: ${{ needs.plan.outputs.date }}
+          FAILURE_CATEGORY: >-
+            ${{ needs.plan.outputs.failure_category || needs.generate.outputs.failure_category
+            || needs.publish.outputs.failure_category || 'unknown' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          tools=.briefing-tools/src/issueclaw
+          describe() {
+            python3 "$tools/briefing_schedule.py" --config "$BRIEFING_CONFIG" \
+              --event "$GITHUB_EVENT_NAME" "$@"
+          }
+          # An unusable cutoff may be what broke the plan; the report still has a name.
+          facts=$(describe --cutoff "$BRIEFING_CUTOFF" || describe)
+          fact() { sed -n "s/^$1=//p" <<< "$facts"; }
+          # When the plan itself failed, nobody has checked the date exceptions yet.
+          if [ "${PLANNED:-$(fact enabled)}" != 'true' ]; then
+            echo 'No briefing was due today'
+            exit 0
+          fi
+          python3 "$tools/report_health.py" apologize \
+            --channel "$(fact channel)" --report "$(fact title)" \
+            --date "${PLANNED_DATE:-$(fact date)}" \
+            --run-url "$RUN_URL" --category "$FAILURE_CATEGORY"

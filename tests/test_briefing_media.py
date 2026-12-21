@@ -242,8 +242,14 @@ def test_only_the_data_only_hosting_job_can_mint_upload_credentials():
     job = workflow["jobs"]["host-media"]
     assert "github.ref == 'refs/heads/main'" in job["if"]
     assert job["continue-on-error"] is True
-    runs = [step["run"] for step in job["steps"] if "run" in step]
-    # one shell step: install the pinned tooling, then host files; nothing downloaded runs
+    steps = job["steps"]
+    minted = next(
+        i for i, step in enumerate(steps) if "aws-actions" in step.get("uses", "")
+    )
+    # Only the locked setup installs anything in this job; after the credentials
+    # exist, one shell step hosts files, and nothing downloaded runs.
+    assert not any("install" in step.get("run", "") for step in steps)
+    runs = [step["run"] for step in steps[minted:] if "run" in step]
     assert len(runs) == 1
     assert "issueclaw.daily_briefing host-media" in runs[0]
     # the caller's repository is not checked out here, so its config file is absent
@@ -259,8 +265,7 @@ def test_only_the_data_only_hosting_job_can_mint_upload_credentials():
         assert word not in runs[0]
     assert [s["uses"].split("@")[0] for s in job["steps"] if "uses" in s] == [
         "actions/checkout",
-        "actions/setup-python",
-        "astral-sh/setup-uv",
+        "./.briefing-tools/.github/actions/briefing-tools",
         "actions/download-artifact",
         "aws-actions/configure-aws-credentials",
         "actions/upload-artifact",
