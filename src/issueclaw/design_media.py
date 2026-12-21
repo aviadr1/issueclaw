@@ -289,6 +289,7 @@ async def capture(config, out, browser):
                     f"Not opened: more than {limit} previews are open. "
                     "This is not evidence of an unavailable deployment."
                 )
+                save()
                 continue
             context = await browser.new_context(
                 viewport={"width": 1920, "height": 1100},
