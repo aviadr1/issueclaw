@@ -13,6 +13,18 @@ from markdown_it import MarkdownIt
 from issueclaw.slack_files import SlackFiles, SlackRejected
 
 
+def embedded_images(blocks):
+    """Images that publishing must upload, as URL to alt text. Slack already hosts its own."""
+    images = {}
+    for block in blocks:
+        for child in block.children or []:
+            if child.type == "image":
+                url = str(child.attrGet("src") or "")
+                if url and not (urlparse(url).hostname or "").endswith(".slack.com"):
+                    images[url] = child.content
+    return images
+
+
 def prepare_images(source, manifest_path, receipts, save, token):
     """Preserve public links; replace image embeds only. Never fetch arbitrary URLs.
 
@@ -27,15 +39,7 @@ def prepare_images(source, manifest_path, receipts, save, token):
         for r in json.loads(manifest_path.read_text())["captures"]
     }
     blocks = MarkdownIt().parse(source)
-    images = {}
-    for block in blocks:
-        for child in block.children or []:
-            if child.type == "image":
-                url = str(child.attrGet("src") or "")
-                if (urlparse(url).hostname or "").endswith(".slack.com"):
-                    continue
-                if url:
-                    images[url] = child.content
+    images = embedded_images(blocks)
     # Validate every selected local file before making the first upload.
     files = {}
     for url in images:

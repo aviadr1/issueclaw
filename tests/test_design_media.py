@@ -116,3 +116,20 @@ def test_gallery_requires_three_distinct_images_or_visible_limitation(count):
                 "https://preview.example.test/", "https://wrong.example.test/"
             ),
         )
+
+
+def test_every_embedded_image_is_one_that_publishing_can_upload():
+    url = "https://media.example.test/feed.png"
+    pr = "https://github.com/acme/web/pull/1"
+    capture = {"id": "feed", "pr_url": pr, "hosted_url": url}
+    manifest = {"prs": [{"url": pr}], "captures": [capture]}
+    plan = {"sources": [{"pr_url": pr, "media_ids": ["feed"]}]}
+
+    slack = "![Old](https://files.slack.com/old.png)"
+    validate_report(manifest, plan, f"![Feed]({url})\n\n{slack}")
+    with pytest.raises(ValueError, match="not a captured one"):
+        validate_report(
+            manifest,
+            plan,
+            f"![Feed]({url})\n\n![Other](https://example.test/other.png)",
+        )
