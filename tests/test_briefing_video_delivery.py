@@ -797,6 +797,28 @@ def test_an_unsaved_receipt_does_not_deny_a_delivery(world):
     assert len(world.briefings()) == 1
 
 
+def test_a_posted_briefing_is_recorded_once_storage_recovers(world):
+    """INVARIANT: the saved state says delivered whenever storage works by the end."""
+    refusals = []
+
+    def refuse_while_finishing_the_day():
+        refusals.append(1)
+        if len(refusals) > 6:
+            del world.fail["PUT"]
+            return
+        raise RuntimeError("Checkpoint API failed")
+
+    def after_post():
+        world.fail["PUT"] = refuse_while_finishing_the_day
+
+    world.lose["chat.postMessage"] = after_post
+    code, outputs = world.run("222", video=False)
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert "checkpoint" not in outputs["degraded"]
+    assert world.state["last_cutoff"] == TODAY
+    assert "pending" not in world.state
+
+
 @pytest.mark.parametrize("applied", [False, True])
 def test_one_lost_checkpoint_response_does_not_fail_the_briefing(world, applied):
     seen = []

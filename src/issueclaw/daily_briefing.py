@@ -1951,6 +1951,11 @@ def publish_command(args, parser, config, state, store):
                 store.save,
             ),
         )
+    if "checkpoint" in degraded:
+        # Unsaved, the watchdog would report this briefing missing and the next
+        # one would cover its changes again.
+        degraded = [part for part in degraded if part != "checkpoint"]
+        best_effort("checkpoint", degraded, lambda: store.save(state))
     write_output(degraded=",".join(dict.fromkeys(degraded)))
     write_json(args.out / "publication-state.json", state)
 
