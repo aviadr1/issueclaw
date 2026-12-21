@@ -435,13 +435,13 @@ def test_caller_instructions_reach_the_agent(tmp_path, monkeypatch):
     lessons.run_agent(prompt, tmp_path, tmp_path, {}, "Use our house style.")
     args, options = seen[0]
     assert args[2].endswith("Use our house style.")
-    assert args[args.index("--model") + 1] == "claude-sonnet-5-5"
-    assert args[args.index("--advisor") + 1] == "claude-opus-5-5"
+    assert args[args.index("--model") + 1] == "claude-sonnet-5-6"
+    assert args[args.index("--advisor") + 1] == "claude-opus-5-6"
     assert args[args.index("--effort") + 1] == "high"
-    assert options["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "haiku"
+    assert options["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "claude-haiku-5-5"
     request = json.loads((tmp_path / "agent.request.json").read_text())
-    assert request["model"] == "claude-sonnet-5-5"
-    assert request["advisor"] == "claude-opus-5-5"
+    assert request["model"] == "claude-sonnet-5-6"
+    assert request["advisor"] == "claude-opus-5-6"
 
 
 def test_rules_go_before_the_closing_invitation_in_title_summaries():
@@ -730,7 +730,7 @@ def test_author_keeps_advisor_review_without_chapter_delegation(tmp_path, monkey
     assert author[author.index("--advisor") + 1] == lessons.ADVISOR
     assert (
         json.loads((tmp_path / "research.request.json").read_text())["subagents"]
-        == "haiku"
+        == "claude-haiku-5-5"
     )
     assert (
         json.loads((tmp_path / "agent.request.json").read_text())["subagents"] is None

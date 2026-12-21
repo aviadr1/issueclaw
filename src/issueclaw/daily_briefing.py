@@ -1279,9 +1279,9 @@ def generate(out, prompt, revision_notes=""):
             out,
             log_name.removesuffix(".log"),
             text,
-            "claude-sonnet-5-5",
-            "claude-opus-5-5",
-            "haiku",
+            lessons.MODEL,
+            lessons.ADVISOR,
+            lessons.SUBAGENT,
         )
         try:
             with (out / log_name).open("w", encoding="utf-8") as log:
@@ -1295,9 +1295,9 @@ def generate(out, prompt, revision_notes=""):
                         text,
                         "--dangerously-skip-permissions",
                         "--model",
-                        "claude-sonnet-5-5",
+                        lessons.MODEL,
                         "--advisor",
-                        "claude-opus-5-5",
+                        lessons.ADVISOR,
                         "--output-format",
                         "stream-json",
                         "--verbose",
@@ -1305,7 +1305,7 @@ def generate(out, prompt, revision_notes=""):
                     + tracing_args,
                     stdout=log,
                     stderr=subprocess.STDOUT,
-                    env=dict(agent_env, CLAUDE_CODE_SUBAGENT_MODEL="haiku"),
+                    env=dict(agent_env, CLAUDE_CODE_SUBAGENT_MODEL=lessons.SUBAGENT),
                     check=True,
                 )
         finally:

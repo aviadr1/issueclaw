@@ -1,7 +1,7 @@
 """Daily learning lessons: each lesson the briefing teaches, deepened and explained on video.
 
 After the briefing is drafted, each lesson in its Learning section can be handed to
-a separate author (Sonnet 5.5, high effort, with an Opus advisor). Research retains
+a separate author (MODEL at high effort, with ADVISOR as its advisor). Research retains
 its Haiku cold reader. A lesson can be any kind of
 knowledge worth sharing: a repeated review problem, a new system or primitive, a
 CI fix, an algorithm, a measured optimisation, a restructuring. The agent digs into
@@ -32,8 +32,10 @@ from pathlib import Path
 from issueclaw import briefing_trace as trace
 from issueclaw import final_review
 
-MODEL = "claude-sonnet-5-5"
-ADVISOR = "claude-opus-5-5"
+# The one place that names models; the text briefing uses them too.
+MODEL = "claude-sonnet-5-6"
+ADVISOR = "claude-opus-5-6"
+SUBAGENT = "claude-haiku-5-5"
 EFFORT = "high"
 AGENT_TIMEOUT = 60 * 60
 RENDER_TIMEOUT = 20 * 60
@@ -192,9 +194,9 @@ def run_agent(prompt, directory, videos, env, instructions=""):
             text,
             MODEL,
             advisor=ADVISOR,
-            subagents="haiku" if phase == "research" else None,
+            subagents=SUBAGENT if phase == "research" else None,
         )
-        agent_env = dict(env, CLAUDE_CODE_SUBAGENT_MODEL="haiku")
+        agent_env = dict(env, CLAUDE_CODE_SUBAGENT_MODEL=SUBAGENT)
         tracing_args = []
         plugin = env.get("LEARNING_TRACE_PLUGIN")
         if (
