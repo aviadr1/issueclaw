@@ -290,8 +290,9 @@ Selection and reviewability (required before drafting Learning):
 - Use Haiku subagents for bounded evidence extraction across configured repos. Give
   each the same questions and require exact PR IDs, source URLs, mechanisms and
   unknowns. They must not edit evidence or publish. You own the synthesis.
-- Consult the Opus advisor after comparing candidates and again to challenge the
-  proposed lesson and review questions. Save a brief decision summary of what you
+- After comparing candidates, argue against your own choice once: make the best case
+  for the runner-up, and look for a flaw in the proposed lesson and review questions.
+  Change the choice if the case holds. Save a brief decision summary of what you
   accepted/rejected and why, not hidden reasoning or a claim to expose it.
 - Scan ALL merged PRs in the window across ALL repos before picking. Group related
   PRs into capabilities rather than counting a prolific series as many candidates.
@@ -307,10 +308,10 @@ Selection and reviewability (required before drafting Learning):
   "idea": "...", "reuse": "specific second use", "evidence": ["source URLs"],
   "tradeoff": "when this does not apply", "decision": "selected|rejected",
   "reason": "why this beats/loses to the alternatives"}],
-  "advisor_summary": "brief critique and resulting decisions"}.
+  "decision_summary": "strongest objection and resulting decisions"}.
   Cite the evidence actually inspected. A useful general principle should lead
   the lesson; local implementation details illustrate it. Do not invent scores.
-- Ask the advisor explicitly to challenge selection bias: would the winner still
+- Check yourself explicitly for selection bias: would the winner still
   win without its benchmark or convenient animation? Did you dismiss a broadly
   reusable correctness mechanism just because its concrete example was billing,
   recordings, or another domain? Revise the comparison if so. Do not automatically

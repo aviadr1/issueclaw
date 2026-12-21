@@ -38,28 +38,6 @@ def result(tool_id, content=None, **extra):
     }
 
 
-def advisor(tool_id="advisor", **extra):
-    return [
-        tool("advisor", tool_id),
-        {
-            "type": "assistant",
-            "message": {
-                "content": [
-                    {
-                        "type": "advisor_tool_result",
-                        "tool_use_id": tool_id,
-                        "content": {
-                            "type": "advisor_redacted_result",
-                            "encrypted_content": "PRIVATE_ADVICE",
-                        },
-                        **extra,
-                    }
-                ]
-            },
-        },
-    ]
-
-
 def write_log(directory, events, name="agent.log"):
     (directory / name).write_text(
         "\n".join(json.dumps(event) for event in events) + "\n"
@@ -111,64 +89,82 @@ def reads(directory, paths):
     ]
 
 
-def test_missing_final_reads_and_advisor_are_reported_despite_claimed_qa(rendered):
+def test_missing_final_reads_are_reported_despite_claimed_qa(rendered):
     directory, paths, events = rendered
-    (directory / "qa.md").write_text("All final filmstrips and advisor review passed.")
+    (directory / "qa.md").write_text("All final filmstrips reviewed and passed.")
     write_log(directory, events)
     report = inspect_final_review(directory)
     assert report["status"] == "incomplete"
     assert set(report["missing_files"]) == set(paths)
-    assert report["missing_advisor"] is True
     assert "PRIVATE" not in json.dumps(report)
 
 
-def test_successful_lead_reads_then_advisor_complete_the_review(rendered):
+def test_lead_reads_of_every_final_filmstrip_complete_the_review(rendered):
     directory, paths, events = rendered
-    write_log(directory, events + reads(directory, paths) + advisor())
+    write_log(directory, events + reads(directory, paths))
     assert inspect_final_review(directory)["status"] == "complete"
 
 
 @pytest.mark.parametrize(
-    "broken",
-    [
-        "failed_read",
-        "text_read",
-        "failed_advisor",
-        "advisor_before_reads",
-        "worker_reads",
-    ],
+    "broken", ["failed_read", "text_read", "worker_reads", "unread_sheet", "too_early"]
 )
-def test_failed_or_out_of_order_evidence_cannot_approve_video(rendered, broken):
+def test_failed_missing_or_out_of_order_reads_cannot_approve_video(rendered, broken):
     directory, paths, events = rendered
     image_reads = reads(directory, paths)
-    advice = advisor()
     if broken == "failed_read":
         image_reads[1]["message"]["content"][0]["is_error"] = True
     elif broken == "text_read":
         image_reads[1]["message"]["content"][0]["content"] = "Error: image unavailable"
-    elif broken == "failed_advisor":
-        advice[1]["message"]["content"][0]["content"] = {
-            "type": "error",
-            "error": "private failure",
-        }
     elif broken == "worker_reads":
         for event in image_reads:
             event["parent_tool_use_id"] = "worker"
-    if broken == "advisor_before_reads":
-        events += advice + image_reads
+    elif broken == "unread_sheet":
+        image_reads = reads(directory, paths[:1])
+    if broken == "too_early":
+        events = events[:1] + image_reads + events[1:]
     else:
-        events += image_reads + advice
+        events += image_reads
     write_log(directory, events)
-    assert inspect_final_review(directory)["status"] == "incomplete"
+    report = inspect_final_review(directory)
+    assert report["status"] == "incomplete"
+    assert report["missing_files"]
+
+
+def test_older_receipts_and_logs_still_load_and_keep_their_approvals(rendered):
+    """Runs from when a second model reviewed the video left these shapes behind."""
+    directory, paths, events = rendered
+    receipt = {
+        "passed": False,
+        "missing_advisor": True,
+        "chapter_order": ["setup", "end"],
+        "reviewed_chapters": {"setup": "a"},
+    }
+    (directory / "final-review.json").write_text(json.dumps(receipt))
+    advice = [
+        {
+            "type": "assistant",
+            "message": {"content": [{"id": "x", "tool_use_id": "x", **block}]},
+        }
+        for block in (
+            {"type": "server_tool_use", "name": "advisor", "input": {}},
+            {"type": "advisor_tool_result", "content": {"type": "redacted"}},
+        )
+    ]
+    write_log(directory, events + advice)
+    report = inspect_final_review(directory)
+    assert report["reviewed_chapters"] == {"setup": "a"}
+    assert report["passed"] is False and "missing_advisor" not in report
+    write_log(directory, events + reads(directory, paths) + advice)
+    assert inspect_final_review(directory)["passed"] is True
 
 
 def test_new_render_invalidates_older_review_and_recovery_logs_can_finish(rendered):
     directory, paths, events = rendered
-    write_log(directory, reads(directory, paths) + advisor("old-advisor") + events)
+    write_log(directory, reads(directory, paths) + events)
     assert set(inspect_final_review(directory)["missing_files"]) == set(paths)
     write_log(
         directory,
-        reads(directory, paths) + advisor("recovery-advisor"),
+        reads(directory, paths),
         "final-review-1.log",
     )
     assert inspect_final_review(directory)["status"] == "complete"
@@ -179,7 +175,7 @@ def test_full_final_filmstrip_is_an_alternative_to_chapter_sheets(rendered):
     path = "filmstrip/sheet-01.png"
     (directory / path).parent.mkdir()
     (directory / path).write_bytes(b"image")
-    write_log(directory, events + reads(directory, [path]) + advisor())
+    write_log(directory, events + reads(directory, [path]))
     assert inspect_final_review(directory)["status"] == "complete"
 
 
@@ -200,7 +196,7 @@ def test_reads_from_recorded_ci_path_match_downloaded_artifact_location(
         ),
         result("render", "render complete"),
     ]
-    write_log(directory, events + reads(ci, paths) + advisor())
+    write_log(directory, events + reads(ci, paths))
     assert inspect_final_review(directory)["status"] == "complete"
 
 
@@ -214,7 +210,7 @@ def test_background_render_requires_completion_before_review(rendered):
         "task_id": "render-job",
         "tool_use_id": "render",
     }
-    write_log(directory, events + [started] + reads(directory, paths) + advisor())
+    write_log(directory, events + [started] + reads(directory, paths))
     assert inspect_final_review(directory)["status"] == "incomplete"
     completed = {
         "type": "system",
@@ -224,7 +220,7 @@ def test_background_render_requires_completion_before_review(rendered):
     }
     write_log(
         directory,
-        [completed] + reads(directory, paths) + advisor("final-advisor"),
+        [completed] + reads(directory, paths),
         "final-review-1.log",
     )
     assert inspect_final_review(directory)["status"] == "complete"
@@ -240,7 +236,7 @@ def test_review_receipts_reuse_unchanged_keys_but_invalidate_changes_and_joins(
     rendered,
 ):
     directory, paths, events = rendered
-    write_log(directory, events + reads(directory, paths) + advisor())
+    write_log(directory, events + reads(directory, paths))
     receipt = inspect_final_review(directory)
     assert receipt["reviewed_chapters"] == {"setup": "a", "end": "b"}
     (directory / "final-review.json").write_text(json.dumps(receipt))
@@ -255,7 +251,7 @@ def test_review_receipts_reuse_unchanged_keys_but_invalidate_changes_and_joins(
     assert set(report["missing_files"]) == set(paths)
     write_log(
         directory,
-        reads(directory, [paths[0]]) + advisor("change-advisor"),
+        reads(directory, [paths[0]]),
         "final-review-1.log",
     )
     report = inspect_final_review(directory)
@@ -267,29 +263,17 @@ def test_partial_review_retains_only_chapters_with_reviewed_boundaries(rendered)
     directory, paths, events = rendered
     extra = directory / "chapters/end/filmstrip/sheet-02.png"
     extra.write_bytes(b"image")
-    write_log(directory, events + reads(directory, paths) + advisor())
+    write_log(directory, events + reads(directory, paths))
     report = inspect_final_review(directory)
     assert report["passed"] is False
     assert report["reviewed_chapters"] == {"setup": "a"}
     assert report["missing_files"] == ["chapters/end/filmstrip/sheet-02.png"]
 
 
-def test_advisor_error_text_does_not_create_a_review_receipt(rendered):
-    directory, paths, events = rendered
-    advice = advisor()
-    advice[1]["message"]["content"][0]["content"] = [
-        {"type": "text", "text": "Error: service unavailable"}
-    ]
-    write_log(directory, events + reads(directory, paths) + advice)
-    report = inspect_final_review(directory)
-    assert report["passed"] is False
-    assert report["reviewed_chapters"] == {}
-
-
 def test_failed_render_does_not_reuse_prior_filmstrip_reads(rendered):
     directory, paths, events = rendered
     events[1]["message"]["content"][0]["is_error"] = True
-    write_log(directory, events + reads(directory, paths) + advisor())
+    write_log(directory, events + reads(directory, paths))
     assert inspect_final_review(directory)["passed"] is False
 
 
@@ -347,9 +331,7 @@ def render_history(tmp_path):
         called["timestamp"] = f"2026-10-21T12:{number:02}:00+00:00"
         returned = result(call_id, "render complete", is_error=failed)
         returned["timestamp"] = f"2026-10-21T12:{number:02}:02+00:00"
-        new_events = (
-            [called, returned] + reads(directory, files) + advisor(f"advisor-{number}")
-        )
+        new_events = [called, returned] + reads(directory, files)
         for event in new_events[2:]:
             for block in event["message"]["content"]:
                 for field in ("id", "tool_use_id"):
@@ -442,7 +424,7 @@ def test_history_does_not_credit_stale_or_unproven_reviews(render_history, failu
 
 def test_source_inspection_is_not_a_new_render(rendered):
     directory, paths, events = rendered
-    events += reads(directory, paths) + advisor()
+    events += reads(directory, paths)
     events += [
         tool("Bash", "source", command="cat scripts/render-learning.mjs"),
         result("source", "source text"),
@@ -454,7 +436,7 @@ def test_source_inspection_is_not_a_new_render(rendered):
 def test_malformed_history_falls_back_to_current_render_review(rendered):
     directory, paths, events = rendered
     (directory / "render-history.jsonl").write_text('null\n{"qa": {}}\n{"partial"')
-    write_log(directory, events + reads(directory, paths) + advisor())
+    write_log(directory, events + reads(directory, paths))
     assert inspect_final_review(directory)["passed"] is True
 
 
@@ -464,7 +446,7 @@ def test_review_cli_reports_actionable_evidence_and_preserves_generated_work(
 ):
     directory, paths, events = rendered
     if complete:
-        events += reads(directory, paths) + advisor()
+        events += reads(directory, paths)
     write_log(directory, events)
     (directory / "video.mp4").write_bytes(b"useful video")
     (directory / "learning.md").write_text("Useful explanation.")

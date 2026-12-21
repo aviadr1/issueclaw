@@ -124,7 +124,7 @@ def review_calls(directory):
                         and "--chapters" not in command
                     ):
                         name = "render"
-                    if name in ["Read", "advisor", "render"]:
+                    if name in ["Read", "render"]:
                         calls[(log.name, block["id"])] = Call(
                             name,
                             index,
@@ -133,7 +133,7 @@ def review_calls(directory):
                             if name == "render"
                             else inputs.get("file_path", ""),
                         )
-                elif block.get("type") in ["tool_result", "advisor_tool_result"]:
+                elif block.get("type") == "tool_result":
                     call = calls.get((log.name, block.get("tool_use_id")))
                     if not call or not successful(block):
                         continue
@@ -170,7 +170,6 @@ def inspect_render(
         "passed": False,
         "status": "incomplete",
         "missing_files": [],
-        "missing_advisor": True,
         "reviewed_chapters": {},
         "reason": "",
     }
@@ -238,26 +237,11 @@ def inspect_render(
             if path.startswith(root + "/"):
                 relative = path[len(root) + 1 :]
                 reads[relative] = min(reads.get(relative, call.end), call.end)
-    advisors = [
-        call
-        for call in calls
-        if call.name == "advisor"
-        and call.end is not None
-        and boundary is not None
-        and call.start > boundary
-        and (until is None or call.end < until)
-    ]
 
     def reviewed_files(files):
-        return (
-            bool(files)
-            and all(
-                path in reads and (historical or (directory / path).is_file())
-                for path in files
-            )
-            and any(
-                call.start > max(reads[path] for path in files) for call in advisors
-            )
+        return bool(files) and all(
+            path in reads and (historical or (directory / path).is_file())
+            for path in files
         )
 
     if reviewed_files(root_files):
@@ -285,18 +269,16 @@ def inspect_render(
         missing = sorted(path for path in root_files if path not in reads)
         absent = []
     report["missing_files"] = missing + absent
-    report["missing_advisor"] = bool(changed) and not reviewed_files(sorted(required))
     report["reviewed_chapters"] = reviewed
     report["passed"] = (
         not report["missing_files"]
-        and not report["missing_advisor"]
         and len(reviewed) == len(keys)
         and boundary is not None
     )
     report["status"] = "complete" if report["passed"] else "incomplete"
     if report["passed"]:
         report["reason"] = (
-            "Final filmstrip reads and subsequent lead advisor responses cover all current chapter keys."
+            "The lead read final filmstrips covering all current chapter keys after the last render."
         )
     elif boundary is None:
         report["reason"] = (
@@ -304,7 +286,7 @@ def inspect_render(
         )
     else:
         report["reason"] = (
-            "Read the missing final filmstrips and chapter joins, then complete a lead advisor review. Retain matching reviewed chapter keys."
+            "Read the missing final filmstrips and chapter joins, and resolve what they show. Retain matching reviewed chapter keys."
         )
     return report
 

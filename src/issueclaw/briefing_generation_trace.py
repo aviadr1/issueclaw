@@ -142,10 +142,10 @@ def verify_traces(out: Path):
 
 def cost_metrics(out: Path) -> dict:
     """Use one final CLI result per invocation; never sum repeated usage events."""
-    logs = sorted(out.glob("generation.log")) + sorted(
+    logs = sorted(out.glob("generation*.log")) + sorted(
         path
         for path in out.glob("revision-*.log")
-        if re.fullmatch(r"revision-\d+\.log", path.name)
+        if re.fullmatch(r"revision-\d+(-failed)?\.log", path.name)
     )
     invocations = []
     for path in logs:
@@ -183,5 +183,5 @@ def cost_metrics(out: Path) -> dict:
         "cost_complete": complete,
         "reported_cost_usd": sum(known) if complete else None,
         "known_cost_subtotal_usd": sum(known),
-        "cost_basis": "Claude CLI final result per invocation, including CLI-managed subagents/advisor; not an invoice. Missing results are unknown, never zero.",
+        "cost_basis": "Claude CLI final result per invocation, including CLI-managed subagents; not an invoice. Missing results are unknown, never zero.",
     }

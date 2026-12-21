@@ -13,13 +13,12 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
-def model_trace(directory, name, prompt, model, advisor=None, subagents=None):
+def model_trace(directory, name, prompt, model, subagents=None):
     (directory / f"{name}.prompt.md").write_text(prompt, encoding="utf-8")
     write_json(
         directory / f"{name}.request.json",
         {
             "model": model,
-            "advisor": advisor,
             "subagents": subagents,
             "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         },

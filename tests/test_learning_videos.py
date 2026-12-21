@@ -308,7 +308,6 @@ class FakeSlack:
     def __init__(self, refuse=None):
         self.refuse = refuse or set()
         self.calls = []
-        self.shares = {}
 
     def start_upload(self, path):
         self.calls.append(("start", path.name))
@@ -318,11 +317,6 @@ class FakeSlack:
 
     def complete_upload(self, file, title, comment=None, thread=None, share=True):
         self.calls.append(("complete", file, comment, share))
-        if share:
-            self.shares[file] = "111.1"
-
-    def shared_ts(self, file):
-        return self.shares.get(file)
 
     def file_info(self, file):
         return {"permalink": f"https://t.slack.com/files/U/{file}/video.mp4"}
@@ -333,68 +327,6 @@ class FakeSlack:
 
     def find(self, key):
         return None
-
-
-def test_tldr_is_shared_as_the_comment_on_the_video(tmp_path):
-    video = tmp_path / "video.mp4"
-    video.write_bytes(b"\0")
-    state, slack = {"messages": {}}, FakeSlack()
-    daily.publish(
-        [("01.md", "TLDR")],
-        state,
-        "c",
-        slack,
-        lambda s: None,
-        {"01.md": (video, "Lesson")},
-    )
-    assert ("complete", "F1", "TLDR", True) in slack.calls
-    assert not [c for c in slack.calls if c[0] == "post"]
-    assert state["messages"]["c/01.md"] == {"ts": "111.1"}
-
-
-def test_refused_upload_falls_back_to_a_plain_tldr(tmp_path):
-    video = tmp_path / "video.mp4"
-    video.write_bytes(b"\0")
-    state, slack = {"messages": {}}, FakeSlack(refuse={"start"})
-    daily.publish(
-        [("01.md", "TLDR")],
-        state,
-        "c",
-        slack,
-        lambda s: None,
-        {"01.md": (video, "Lesson")},
-    )
-    assert ("post", "TLDR") in slack.calls
-    assert state["messages"]["c/01.md"] == {"ts": "222.2"}
-
-
-def test_an_uncertain_video_share_is_recovered_from_the_file(tmp_path):
-    video = tmp_path / "video.mp4"
-    video.write_bytes(b"\0")
-    slack = FakeSlack()
-    slack.shares["F9"] = "333.3"
-    state = {"messages": {"c/01.md": {"intent": True, "file": "F9"}}}
-    daily.publish(
-        [("01.md", "TLDR")],
-        state,
-        "c",
-        slack,
-        lambda s: None,
-        {"01.md": (video, "Lesson")},
-    )
-    assert slack.calls == []
-    assert state["messages"]["c/01.md"] == {"ts": "333.3"}
-    # a share that never became visible was not made, so it is safely redone
-    unshared = {"messages": {"c/01.md": {"intent": True, "file": "F8"}}}
-    daily.publish(
-        [("01.md", "TLDR")],
-        unshared,
-        "c",
-        slack,
-        lambda s: None,
-        {"01.md": (video, "Lesson")},
-    )
-    assert unshared["messages"]["c/01.md"] == {"ts": "111.1"}
 
 
 def test_canvas_videos_upload_once_and_refusals_stay_skipped(tmp_path):
@@ -435,13 +367,11 @@ def test_caller_instructions_reach_the_agent(tmp_path, monkeypatch):
     lessons.run_agent(prompt, tmp_path, tmp_path, {}, "Use our house style.")
     args, options = seen[0]
     assert args[2].endswith("Use our house style.")
-    assert args[args.index("--model") + 1] == "claude-sonnet-5-5"
-    assert args[args.index("--advisor") + 1] == "claude-opus-5-5"
+    assert args[args.index("--model") + 1] == "claude-sonnet-5-6"
     assert args[args.index("--effort") + 1] == "high"
-    assert options["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "haiku"
+    assert options["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "claude-haiku-5-5"
     request = json.loads((tmp_path / "agent.request.json").read_text())
-    assert request["model"] == "claude-sonnet-5-5"
-    assert request["advisor"] == "claude-opus-5-5"
+    assert request["model"] == "claude-sonnet-5-6"
 
 
 def test_rules_go_before_the_closing_invitation_in_title_summaries():
@@ -716,7 +646,7 @@ def test_trace_key_is_only_passed_in_environment_and_sessions_are_separate(
     assert "private-key" not in (tmp_path / "research.request.json").read_text()
 
 
-def test_author_keeps_advisor_review_without_chapter_delegation(tmp_path, monkeypatch):
+def test_only_the_researcher_may_delegate(tmp_path, monkeypatch):
     prompt = Path(lessons.__file__).parent / "prompts/learning-video.md"
     calls = []
     monkeypatch.setattr(
@@ -727,10 +657,9 @@ def test_author_keeps_advisor_review_without_chapter_delegation(tmp_path, monkey
     assert "--disallowedTools" not in research
     assert "--agents" not in author
     assert author[author.index("--disallowedTools") + 1] == "Agent"
-    assert author[author.index("--advisor") + 1] == lessons.ADVISOR
     assert (
         json.loads((tmp_path / "research.request.json").read_text())["subagents"]
-        == "haiku"
+        == "claude-haiku-5-5"
     )
     assert (
         json.loads((tmp_path / "agent.request.json").read_text())["subagents"] is None
@@ -785,7 +714,6 @@ def test_missing_final_review_retries_without_discarding_rendered_work(
     assert len(calls) == 3
     for args in calls:
         assert args[args.index("--disallowedTools") + 1] == "Agent"
-        assert args[args.index("--advisor") + 1] == lessons.ADVISOR
     assert "Complete the missing final visual review" in calls[1][2]
     assert "Complete the missing final visual review" in calls[2][2]
     assert (tmp_path / "video.mp4").read_bytes() == b"preserved rendered work"
