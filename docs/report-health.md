@@ -164,8 +164,9 @@ It deletes the messages, file and Canvas it made, and names anything it could no
 delete. Until then they are visible in the channel, so use one nobody relies on. The
 bot's private conversation with you works too: its ID starts with `D`.
 
-Slack's history can lag behind a post by a moment. The run page says how long it took
-before the new message could be found.
+The run page says how long it took before a new message could be found. A time sent to
+Slack may have at most six decimals: with a seventh, Slack answers `ok` and finds
+nothing.
 
 Failing to post a message or create a Canvas fails the run. Everything else is a
 warning. It tries five ways to show a Canvas card on a message:
