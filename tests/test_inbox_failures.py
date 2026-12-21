@@ -57,6 +57,7 @@ class World:
         self.acks: list[dict] = []
         self.status_error: Exception | None = None
         self.generation = 0
+        self.edits_during_run = 0
         for key in ("INBOX_TOKEN", "LINEAR_API_KEY"):
             monkeypatch.setenv(key, "unused")
         monkeypatch.setenv("INBOX_URL", "https://inbox.example")
@@ -73,7 +74,8 @@ class World:
         raw["id"] = entity_id
         return raw
 
-    # Inbox: failed work backs off until the next hour, exactly like the Worker.
+    # Inbox: failed work backs off until the next run; a new edit is claimable at
+    # once. It ignores retry_hours, as a Worker deployed before that field does.
     def change(self, *ids):
         for entity_id in ids:
             self.generation += 1
@@ -88,6 +90,7 @@ class World:
                     createdAt="2026-09-13T00:00:00Z",
                 ),
             )
+            self.claimable.add(key)
 
     def claim(self):
         items = [v for k, v in sorted(self.pending.items()) if k in self.claimable]
@@ -95,6 +98,9 @@ class World:
         return Batch(stream="s", token="t", items=items) if items else None
 
     def ack(self, token, results):
+        if self.edits_during_run:
+            self.edits_during_run -= 1
+            self.change(*[result.key.split("/")[-1] for result in results])
         self.acks += [r.model_dump(exclude_none=True) for r in results]
         for result in results:
             if result.success:
@@ -178,6 +184,16 @@ def test_repeat_failure_is_loud_then_parked_and_a_new_one_is_loud_again(world):
     # Parked is never synced: still pending, never ACKed, no receipt.
     assert "org/Issue/bad" in world.pending
     assert "org/Issue/bad" not in world.checkpoint["receipts"]
+
+
+def test_rapid_edits_cannot_park_a_failure_nobody_has_seen(world):
+    """INVARIANT: a failure is loud in separate runs before it goes quiet."""
+    world.broken["bad"] = unreadable()
+    world.change("bad")
+    world.edits_during_run = 5
+    assert not world.run()[0]
+    assert len(world.fetched) == 6
+    assert [world.run()[0] for _ in range(2)] == [False, True]
 
 
 def test_newer_change_unparks_a_record_that_now_works(world):

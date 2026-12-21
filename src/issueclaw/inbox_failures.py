@@ -14,6 +14,9 @@ from pydantic import BaseModel, Field
 from issueclaw.record_errors import RecordError
 
 PARK_AFTER = 3
+# Quick edits retry a record several times in one run. Those count as one attempt, or
+# it could be parked before any run had reported it.
+SEPARATE_ATTEMPT_AFTER = timedelta(minutes=30)
 # An hour short of a day, so a daily retry does not drift past its hourly slot.
 RETRY_PARKED_AFTER = timedelta(hours=23)
 # More parked records than this means the mirror is broken, not the records.
@@ -33,6 +36,8 @@ class Failure(BaseModel):
     ) -> Self:
         """A different reason is a new failure and must be loud again."""
         same = previous if previous and previous.reason == reason else None
+        if same and now - same.last_failed_at < SEPARATE_ATTEMPT_AFTER:
+            return same.model_copy(update={"generation": generation})
         return cls(
             generation=generation,
             reason=reason,

@@ -220,6 +220,39 @@ def drain(
     return outcomes
 
 
+def write_summary(
+    totals: Counter[str],
+    pending: int | None,
+    not_attempted: int | None,
+    outcomes: dict[str, Outcome],
+    failures: dict[str, Failure],
+) -> None:
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+    # Outages have an outcome but no history; known failures may have no outcome.
+    rows = {
+        key: (outcome.reason, "failed")
+        for key, outcome in outcomes.items()
+        if outcome.reason
+    }
+    for key, failure in failures.items():
+        state = "parked" if failure.parked else "failing"
+        rows[key] = (failure.reason, f"{state}, {failure.attempts} attempt(s)")
+    lines = [
+        "### Inbox replay",
+        f"{totals['acknowledged']} synced, {totals['failed']} failed, "
+        f"{totals['parked']} parked, {totals['deferred']} out of time. "
+        f"{'Unknown' if pending is None else pending} pending record(s) left, "
+        f"{'unknown' if not_attempted is None else not_attempted} not attempted.",
+    ]
+    if rows:
+        lines += ["", "| Record | Reason | State |", "| --- | --- | --- |"]
+        lines += [f"| {label(k)} | `{r}` | {s} |" for k, (r, s) in rows.items()]
+    with open(summary, "a") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
 def report(inbox, repo: Path, outcomes: dict[str, Outcome]) -> bool:
     """Say what is still pending and why. Returns whether the run may be green."""
     totals = Counter(
@@ -275,27 +308,8 @@ def report(inbox, repo: Path, outcomes: dict[str, Outcome]) -> bool:
             f"::error::{len(parked)} records are parked; this many means a shared cause"
         )
 
-    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        lines = [
-            "### Inbox replay",
-            f"{totals['acknowledged']} synced, {totals['failed']} failed, "
-            f"{totals['parked']} parked, {totals['deferred']} out of time. "
-            f"{'Unknown' if pending is None else pending} pending record(s) left, "
-            f"{'unknown' if not_attempted is None else not_attempted} not attempted.",
-        ]
-        rows = {
-            key: (outcome.reason, "failed")
-            for key, outcome in outcomes.items()
-            if outcome.reason and not outcome.parked
-        }
-        for key, failure in failures.items():
-            state = "parked" if failure.parked else "failing"
-            rows[key] = (failure.reason, f"{state}, {failure.attempts} attempts")
-        if rows:
-            lines += ["", "| Record | Reason | State |", "| --- | --- | --- |"]
-            lines += [f"| {label(k)} | `{r}` | {s} |" for k, (r, s) in rows.items()]
-        with open(summary, "a") as handle:
-            handle.write("\n".join(lines) + "\n")
+    write_summary(totals, pending, not_attempted, outcomes, failures)
+    # Parked records were already loud. Anything else that failed is new.
     return not totals["failed"] and len(parked) <= MAX_PARKED
 
 
