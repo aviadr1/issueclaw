@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 TIMEOUT = 20
 ATTEMPTS = 4
 LONGEST_WAIT = 90
+QUEUE_PATIENCE = timedelta(minutes=30)
 EVENT_TYPE = "report_failure"
 
 WHY = {
@@ -36,8 +37,9 @@ WHY = {
     "github_evidence": "We couldn't load the GitHub activity it's based on.",
     "slack": "It was ready, but posting it to Slack didn't work.",
     "unknown": "Something went wrong on our side, and we don't know exactly what yet.",
-    # Only the watchdog can tell this one; it is not a pipeline failure category.
+    # Only the watchdog can tell these; they are not pipeline failure categories.
     "not_started": "It looks like it never started, and we don't know why yet.",
+    "no_runner": "It's been stuck waiting for a machine to run on.",
 }
 
 # Slack documents that part of the operation may have succeeded after these.
@@ -86,6 +88,10 @@ def request(label, url, token, payload=None, accept="application/json") -> str:
         raise Refused(f"{label}: HTTP {error.code}") from None
     except (OSError, http.client.HTTPException) as error:
         raise NoAnswer(f"{label}: {type(error).__name__}") from None
+
+
+def moment(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def parse(label, text) -> dict[str, Any]:
@@ -239,7 +245,7 @@ class GitHub:
 
 
 class Status(NamedTuple):
-    state: str  # delivered, late, failed or not_started
+    state: str  # delivered, late, or a key of WHY
     run_url: str = ""
 
 
@@ -257,47 +263,63 @@ def matching_jobs(jobs, wanted):
     return found
 
 
-def job_status(github, evidence, start, end):
-    failed, late, unmatched = None, None, None
+def explain(run, jobs, now):
+    """Why `run` has not delivered yet. Whether it delivered is decided elsewhere.
+
+    A run without a runner can't report its own failure: it stays queued, or its
+    jobs fail before their first step. Neither is a report that is running late.
+    """
+    if run["status"] == "completed":
+        started = any(job.get("steps") for job in jobs)
+        return Status("unknown" if started else "not_started", run["html_url"])
+    if any(job["status"] == "in_progress" for job in jobs):
+        return Status("late", run["html_url"])
+    times = [run["created_at"], run.get("run_started_at")]
+    times += [job.get(key) for job in jobs for key in ("created_at", "completed_at")]
+    waiting = now - max(moment(value) for value in times if value)
+    return Status("late" if waiting < QUEUE_PATIENCE else "no_runner", run["html_url"])
+
+
+def most_hopeful(statuses):
+    """A run that may still deliver outranks the others; then the newest one."""
+    late = [status for status in statuses if status.state == "late"]
+    return (late or statuses or [Status("not_started")])[0]
+
+
+def job_status(github, evidence, start, end, now):
+    missed, unmatched = [], None
     for run in github.runs(evidence["workflow"], start, end):
         jobs = github.jobs(run)
         found = matching_jobs(jobs, evidence["job"])
         if any(job["conclusion"] == "success" for job in found):
             return Status("delivered", run["html_url"])
         current = [job for job in found if job["run_attempt"] == run["run_attempt"]]
-        gave_up = current and all(job["status"] == "completed" for job in current)
-        if run["status"] != "completed" and not gave_up:
-            late = late or Status("late", run["html_url"])
-        elif not found and run["conclusion"] == "success":
+        if not found and run["conclusion"] == "success":
             unmatched = run["html_url"]
+        elif current and all(job["status"] == "completed" for job in current):
+            # Whatever else is still running, the report itself is over.
+            missed.append(explain({**run, "status": "completed"}, jobs, now))
         else:
-            failed = failed or Status("failed", run["html_url"])
-    if unmatched and not late and not failed:
+            missed.append(explain(run, jobs, now))
+    if unmatched and not missed:
         # A misspelled job must not become a false apology every week.
         raise ValueError(f"No job named {evidence['job']!r} in {unmatched}")
-    return late or failed or Status("not_started")
+    return most_hopeful(missed)
 
 
-def state_status(github, evidence, start, end):
-    """Delivery comes from the state file; `workflow` only explains a missing one."""
-    status = Status("failed")
+def state_status(github, evidence, start, end, now):
+    """Only the state file decides delivery; `workflow` explains why it is missing."""
+    status = Status("unknown")
     if "workflow" in evidence:
         # Read the runs first, so a run that finishes meanwhile counts as delivered.
         try:
             runs = github.runs(evidence["workflow"], start, end)
+            status = most_hopeful([explain(run, github.jobs(run), now) for run in runs])
         except ServiceError as error:
             print(f"::warning::Could not look up today's run ({error})")
-        else:
-            running = [run for run in runs if run["status"] != "completed"]
-            if running:
-                status = Status("late", running[0]["html_url"])
-            elif runs:
-                status = Status("failed", runs[0]["html_url"])
-            else:
-                status = Status("not_started")
     state = json.loads(github.file(evidence["branch"], evidence["path"]))
     if state.get("last_cutoff"):
-        cutoff = datetime.fromisoformat(state["last_cutoff"].replace("Z", "+00:00"))
+        cutoff = moment(state["last_cutoff"])
         if cutoff.tzinfo is None:
             raise ValueError("last_cutoff has no UTC offset")
         if cutoff >= start:
@@ -413,15 +435,14 @@ def check_report(report, config, now, github, run_url, dry_run):
     end = datetime.combine(today + timedelta(days=1), clock_time(), now.tzinfo)
     evidence = report["evidence"]
     look = {"state": state_status, "job": job_status}[evidence["kind"]]
-    status = look(github, evidence, start, end)
+    status = look(github, evidence, start, end, now)
     if status.state == "delivered":
         print(f"{report['name']}: delivered")
         return
-    reason = "unknown" if status.state == "failed" else status.state
     following = next_due(report, skipped, today)
     text = apology(
         report["name"],
-        reason,
+        status.state,
         status.run_url or run_url,
         due=day_in_words(following, today) if following else "",
     )
@@ -446,10 +467,6 @@ def check(args):
             print(f"::error::{name}: {type(error).__name__}: {error}")
     if broken:
         raise Refused(f"Could not finish checking: {', '.join(broken)}")
-
-
-def moment(value):
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def main(argv=None):

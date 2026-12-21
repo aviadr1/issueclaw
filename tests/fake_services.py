@@ -296,13 +296,21 @@ class FakeGitHub:
             **fields,
         }
         self.runs[workflow].append(run)
-        for name, conclusion, *attempt in jobs:
+        for name, outcome, *attempt in jobs:
+            # "queued" waits for a runner; "no runner" failed without getting one.
+            result = {"queued": None, "no runner": "failure"}.get(outcome, outcome)
+            waiting = outcome in {"queued", "no runner", "skipped"}
+            running = "queued" if outcome == "queued" else "in_progress"
             self.jobs[number].append(
                 {
                     "name": name,
-                    "status": "completed" if conclusion else "in_progress",
-                    "conclusion": conclusion,
+                    "status": "completed" if result else running,
+                    "conclusion": result,
                     "run_attempt": attempt[0] if attempt else 1,
+                    "steps": [] if waiting else [{"name": "Set up job"}],
+                    "created_at": created,
+                    "started_at": created,
+                    "completed_at": created if result else None,
                 }
             )
         return run

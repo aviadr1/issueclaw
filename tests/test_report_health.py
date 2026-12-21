@@ -476,18 +476,119 @@ def test_a_failed_run_links_to_that_run(slack, github, run_check):
     assert f"<{run['html_url']}|Details>" in texts(slack)[0]
 
 
-@pytest.mark.parametrize("jobs", [[], [("generate", None)]])
-@pytest.mark.parametrize("status", ["queued", "in_progress"])
-def test_a_run_still_going_is_late_and_not_failed(
-    slack, github, run_check, status, jobs
-):
+def test_a_run_still_working_is_late_and_not_failed(slack, github, run_check):
     github.add_run(
         "weekly.yaml", f"{TUESDAY}T05:00:00Z", [("post-to-slack", "failure")]
     )
-    github.add_run("weekly.yaml", f"{TUESDAY}T06:00:00Z", jobs, status=status)
+    github.add_run(
+        "weekly.yaml",
+        f"{TUESDAY}T06:00:00Z",
+        [("generate", None)],
+        status="in_progress",
+    )
     assert run_check(report(JOB)) == 0
     assert f"today's {REPORT} is running late." in texts(slack)[0]
     assert "didn't go out" not in texts(slack)[0]
+
+
+# When no runner is available, the run cannot speak for itself
+
+WITH_WORKFLOW = {**STATE, "workflow": "weekly.yaml"}
+EITHER_EVIDENCE = pytest.mark.parametrize("evidence", [JOB, WITH_WORKFLOW])
+
+
+@EITHER_EVIDENCE
+@pytest.mark.parametrize("status", ["queued", "in_progress", "pending"])
+@pytest.mark.parametrize(
+    "jobs",
+    [[], [("plan", "queued")], [("plan", "success"), ("generate", "queued")]],
+)
+def test_a_run_that_waits_forever_for_a_runner_is_missed_and_not_late(
+    slack, github, run_check, evidence, status, jobs
+):
+    delivered_at(github, None)
+    github.add_run("weekly.yaml", f"{TUESDAY}T06:00:00Z", jobs, status=status)
+    assert run_check(report(evidence)) == 0
+    assert run_check(report(evidence)) == 0
+    assert len(texts(slack)) == 1
+    assert "didn't go out" in texts(slack)[0]
+    assert health.WHY["no_runner"] in texts(slack)[0]
+
+
+@EITHER_EVIDENCE
+def test_a_short_wait_for_a_runner_is_only_late(slack, github, run_check, evidence):
+    delivered_at(github, None)
+    github.add_run(
+        "weekly.yaml",
+        f"{TUESDAY}T10:20:00Z",
+        [("plan", "success"), ("generate", "queued")],
+        status="in_progress",
+    )
+    assert run_check(report(evidence)) == 0
+    assert "is running late" in texts(slack)[0]
+
+
+def test_the_gap_after_a_long_job_is_not_taken_for_a_stuck_queue(
+    slack, github, run_check
+):
+    delivered_at(github, None)
+    run = github.add_run(
+        "weekly.yaml",
+        f"{TUESDAY}T06:00:00Z",
+        [("generate", "success")],
+        status="in_progress",
+    )
+    github.jobs[run["id"]][0]["completed_at"] = f"{TUESDAY}T10:29:00Z"
+    assert run_check(report(WITH_WORKFLOW)) == 0
+    assert "is running late" in texts(slack)[0]
+
+
+@EITHER_EVIDENCE
+@pytest.mark.parametrize("jobs", [[], [("plan", "no runner"), ("post", "skipped")]])
+def test_a_run_that_failed_before_any_step_is_missed(
+    slack, github, run_check, evidence, jobs
+):
+    delivered_at(github, None)
+    github.add_run("weekly.yaml", f"{TUESDAY}T06:00:00Z", jobs)
+    assert run_check(report(evidence)) == 0
+    assert "didn't go out" in texts(slack)[0]
+    assert health.WHY["not_started"] in texts(slack)[0]
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure", "cancelled"])
+def test_only_the_delivery_record_decides_whatever_the_run_concluded(
+    slack, github, run_check, conclusion
+):
+    github.add_run(
+        "weekly.yaml",
+        f"{TUESDAY}T06:00:00Z",
+        [("publish", conclusion)],
+        conclusion=conclusion,
+    )
+    delivered_at(github, f"{TUESDAY}T06:00:00Z")
+    assert run_check(report(WITH_WORKFLOW)) == 0
+    assert texts(slack) == []
+    delivered_at(github, "2026-12-21T06:00:00Z")
+    assert run_check(report(WITH_WORKFLOW)) == 0
+    assert len(texts(slack)) == 1
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_a_stuck_run_that_wakes_up_later_adds_no_second_apology(
+    slack, github, run_check, recovers
+):
+    delivered_at(github, None)
+    run = github.add_run(
+        "weekly.yaml", f"{TUESDAY}T06:00:00Z", [("plan", "queued")], status="queued"
+    )
+    assert run_check(report(WITH_WORKFLOW)) == 0
+    run["status"] = "completed"
+    if recovers:
+        delivered_at(github, f"{TUESDAY}T06:00:00Z")
+    else:
+        assert apologize("--category", "ai_error") == 0
+    assert run_check(report(WITH_WORKFLOW), now=f"{TUESDAY}T18:00:00+02:00") == 0
+    assert len(texts(slack)) == 1
 
 
 def test_a_run_whose_posting_job_already_failed_is_not_late(slack, github, run_check):
@@ -571,7 +672,8 @@ def test_naming_the_workflow_lets_a_state_report_explain_itself(
     delivered_at(github, None)
     github.runs["daily.yaml"] = []
     if status:
-        github.add_run("daily.yaml", f"{TUESDAY}T06:00:00Z", [], status=status)
+        jobs = [("generate", "failure" if status == "completed" else None)]
+        github.add_run("daily.yaml", f"{TUESDAY}T06:00:00Z", jobs, status=status)
     assert run_check(report({**STATE, "workflow": "daily.yaml"})) == 0
     assert expected in texts(slack)[0]
 

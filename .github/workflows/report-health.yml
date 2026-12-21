@@ -30,6 +30,9 @@ jobs:
   check:
     # Uses the runner's own Python 3.10+ and installs nothing: this must keep
     # working when the reports do not.
+    # Give it a different kind of runner from the reports it watches. When their
+    # runners are unavailable, their jobs stay queued or fail before the first
+    # step, and a watchdog on the same runners would go silent with them.
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 15
     steps:
