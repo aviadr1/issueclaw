@@ -10,12 +10,14 @@ hosted-media.json record where everything landed for the publish job.
 
 import html
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from issueclaw import briefing_trace as trace
 from issueclaw import learning_videos, s3_hosting
 
 MAX_BYTES = 100 * 1024 * 1024
+UPLOADS = 8
 WORKFLOW = "daily-learning-briefing"
 
 
@@ -88,10 +90,15 @@ def host(out, bucket, prefix, public_base, run_id, attempt, put=s3_hosting.put):
     for lesson in learning_videos.lessons_of(out):
         if not lesson.get("video"):
             continue
-        files = {}
-        for path in selected(out, lesson):
-            rel = path.relative_to(out).as_posix()
-            files[rel] = put(path, bucket, f"{root}/{rel}", public_base)
+        # Dozens of small stills: each upload is a separate AWS CLI start.
+        names = [
+            path.relative_to(out).as_posix() for path in selected(out, lesson)
+        ]
+        with ThreadPoolExecutor(max_workers=UPLOADS) as pool:
+            urls = pool.map(
+                lambda rel: put(out / rel, bucket, f"{root}/{rel}", public_base), names
+            )
+            files = dict(zip(names, urls))
         video = f"{lesson['dir']}/video.mp4"
         if video not in files:
             continue
