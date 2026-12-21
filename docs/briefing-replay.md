@@ -39,7 +39,7 @@ Pass these inputs:
 | `evidence-run-id` | Completed source run ID in the caller repository |
 | `evidence-artifact` | Defaults to `daily-learning-briefing` |
 | `tooling-ref` | Exact 40-character issueclaw commit SHA containing this module |
-| `claude-version` | Exact installed CLI release, in `x.y.z` form |
+| `claude-version` | Exact installed CLI release, in `x.y.z` form. Use 2.1.353 or later: older releases lose the advisor on 2027-01-05 |
 | `runner` | Runner label for the job; defaults to `ubuntu-24.04`. Any label the calling repository can use |
 | `config` | Consumer JSON config path in the caller checkout |
 | `editorial` | Consumer editorial instructions path in the caller checkout |

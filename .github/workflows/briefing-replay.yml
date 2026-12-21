@@ -55,7 +55,7 @@ jobs:
     env:
       BRIEFING_EVIDENCE_RUN: ${{ inputs.evidence-run-id }}
       BRIEFING_REPLAY_VARIANT: ${{ inputs.variant }}
-      # The replay runs Claude with --advisor, which newer CLIs disable unless this is set.
+      # Keeps --advisor working after 2027-01-05, when the CLI turns it off. Needs CLI 2.1.353 or later.
       CLAUDE_CODE_ENABLE_DEPRECATED_ADVISOR: '1'
     steps:
       - uses: actions/checkout@v6
