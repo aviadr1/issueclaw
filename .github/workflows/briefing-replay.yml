@@ -3,6 +3,11 @@ name: Replay a frozen text briefing
 on:
   workflow_call:
     inputs:
+      runner:
+        description: 'Runner label for this job (any label the calling repository can use)'
+        required: false
+        type: string
+        default: ubuntu-24.04
       evidence-run-id:
         type: string
         required: true
@@ -45,7 +50,7 @@ permissions:
 
 jobs:
   replay:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     env:
       BRIEFING_EVIDENCE_RUN: ${{ inputs.evidence-run-id }}

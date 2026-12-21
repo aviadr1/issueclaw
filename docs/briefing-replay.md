@@ -1,7 +1,7 @@
 # Replay a frozen text briefing
 
 The opt-in `briefing-replay.yml` reusable workflow runs the production single
-writer, its normal helpers/advisor, and its bounded validator repairs against
+writer, its normal helpers, and its bounded validator repairs against
 an existing `daily-learning-briefing` artifact. It generates text only. It has
 read-only GitHub permissions and accepts only model and private tracing secrets;
 it has no collection, video, Slack, PR-comment or media-publication step.
@@ -40,6 +40,7 @@ Pass these inputs:
 | `evidence-artifact` | Defaults to `daily-learning-briefing` |
 | `tooling-ref` | Exact 40-character issueclaw commit SHA containing this module |
 | `claude-version` | Exact installed CLI release, in `x.y.z` form |
+| `runner` | Runner label for the job; defaults to `ubuntu-24.04`. Any label the calling repository can use |
 | `config` | Consumer JSON config path in the caller checkout |
 | `editorial` | Consumer editorial instructions path in the caller checkout |
 | `variant` | Descriptive instruction revision label, default `single-writer` |
@@ -69,7 +70,7 @@ the reusable workflow SHA as well as `tooling-ref` for comparisons. Hosted runne
 images and server-side model behavior can still change between runs.
 
 Metrics record generation/validation time and one final CLI cost result per call,
-including helpers/advisor and failed attempts. Missing costs remain unknown with
+including helpers and failed attempts. Missing costs remain unknown with
 a separate known subtotal. Do not add nested tracing token costs to CLI totals.
 These are estimates, not invoices; CI setup, collection, video, runner and human
 evaluation costs are outside generation timing/cost. Local runs should record
