@@ -343,3 +343,38 @@ def test_reason_codes_are_fixed_and_never_carry_private_text(error, code, outage
 def test_failure_history_survives_serialization():
     failure = Failure.after(None, 4, "path_taken", START)
     assert Failure.model_validate_json(failure.model_dump_json()) == failure
+
+
+def test_client_sends_the_rest_request_but_not_local_reasons():
+    sent = []
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    with patch.object(
+        httpx.Client,
+        "_transport_for_url",
+        return_value=httpx.MockTransport(respond),
+    ):
+        inbox_replay.InboxClient("https://inbox.example", "unused").ack(
+            "lease",
+            [
+                inbox_replay.unfinished("org/Issue/1", "path_taken", parked=True),
+                Outcome(key="org/Issue/2", success=True),
+            ],
+        )
+    assert sent == [
+        {
+            "token": "lease",
+            "results": [
+                {
+                    "key": "org/Issue/1",
+                    "success": False,
+                    "deferred": False,
+                    "retry_hours": 24,
+                },
+                {"key": "org/Issue/2", "success": True, "deferred": False},
+            ],
+        }
+    ]
