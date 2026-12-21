@@ -138,6 +138,14 @@ def test_without_a_canvas_the_card_routes_are_not_tried(slack, run):
     assert results["clean up"][0] == "works"
 
 
+def test_a_failed_upload_leaves_attaching_listed_as_not_tried(slack, run):
+    slack.always["files.getUploadURLExternal"] = error("missing_scope")
+    code, results, _ = run()
+    assert code == 0
+    assert results["upload a file"][0] == "does not work"
+    assert results["attach a file with chat.update"][0] == "not tried"
+
+
 def test_a_canvas_whose_link_cannot_be_read_is_still_deleted(slack, run):
     slack.faults["files.info"].append(refused)
     code, results, _ = run()

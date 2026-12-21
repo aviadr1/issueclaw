@@ -10,8 +10,10 @@ Two callers share that promise:
 - The watchdog runs `check` for everything else: a run that never started, hung,
   crashed early or could not get a runner.
 
-Whoever comes first posts. The other finds the message and stays quiet, so there
-is at most one apology per report and local date.
+Whoever comes first posts. The other finds the message and stays quiet, so a
+report gets one apology per local date. If both look in the same second, neither
+can see the other's message. Slack then has to drop the repeat itself, which it
+does not document, so schedule the watchdog well after the pipeline normally ends.
 
 Both are in `src/issueclaw/report_health.py`. It needs Python 3.10 or newer and no
 packages, so it still works when installing packages is what broke.
@@ -104,6 +106,9 @@ A report that has not been delivered is described by what its run is doing:
 | Nothing has moved for 30 minutes | Stuck waiting for a machine |
 | No run, or it ended before any step ran | Never started |
 | Ended after doing some work | Something went wrong |
+
+The watchdog cannot tell which job of a `state` report matters. If publishing has
+failed and another job is still running, it says "running late".
 
 A "running late" message is that day's one message. If the run fails afterwards,
 nothing more is posted, so the text does not promise that the report will come.

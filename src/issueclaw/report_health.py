@@ -159,7 +159,10 @@ class Slack:
                 return False
 
     def post_once(self, channel, text, key, since):
-        """INVARIANT: at most one message per key, whoever asks and however often.
+        """INVARIANT: callers that run one after another post one message per key.
+
+        Two callers in the same second can't see each other's message. Then only
+        `client_msg_id` prevents a second one, and Slack does not document it.
 
         Before the first attempt an unreadable history is no reason to stay
         silent. After an attempt whose outcome we never learned it is: post again
@@ -176,7 +179,6 @@ class Slack:
             "unfurl_links": False,
             "unfurl_media": False,
             "metadata": {"event_type": EVENT_TYPE, "event_payload": {"key": key}},
-            # Slack does not document this, so it only backs up the lookup.
             "client_msg_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{channel}/{key}")),
         }
         for attempt in range(ATTEMPTS):

@@ -235,11 +235,11 @@ class Canary:
         self.attempt("find a message by its metadata", self.check_metadata)
         self.attempt("ignore a repeated post", self.check_repeat)
         self.attempt("create a Canvas", self.create_canvas, required=True)
+        attaching = "attach a file with chat.update"
         if self.attempt("upload a file", self.upload_file):
-            self.attempt(
-                "attach a file with chat.update",
-                lambda: self.attach("file attachment", self.file),
-            )
+            self.attempt(attaching, lambda: self.attach("file attachment", self.file))
+        else:
+            self.results.append(Result(attaching, None, "there is no file to try"))
         url = self.canvas_url
         cards = {
             "chat.update": lambda: self.attach("Canvas attachment", self.canvas),
@@ -255,7 +255,9 @@ class Canary:
             if url:
                 self.attempt(name, check)
             else:
-                self.results.append(Result(name, None, "there is no Canvas to try"))
+                self.results.append(
+                    Result(name, None, "there is no Canvas link to try")
+                )
 
     def clean_up(self) -> None:
         """Delete everything this run made, including posts whose reply was lost."""
