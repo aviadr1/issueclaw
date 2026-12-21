@@ -856,6 +856,25 @@ def test_every_failure_names_its_category(world, break_it, command, category):
     assert outputs.get("delivered", "false") == "false"
 
 
+def test_evidence_failure_keeps_its_cause_in_the_log(world, capsys):
+    world.run_id, world.out = "222", world.tmp / "out"
+    world.collect = lambda *a, **k: {}["headRefOid"]
+    code, outputs = world.command("prepare")
+    assert (code, outputs) == (1, {"failure_category": "github_evidence"})
+    printed = capsys.readouterr()
+    assert "KeyError: 'headRefOid'" in printed.err and "world.collect" in printed.err
+    assert printed.out.splitlines()[-1].startswith("::error::")
+
+
+def test_remembered_invitation_is_the_one_readers_saw(world):
+    world.config.write_text(json.dumps({**CONFIG, "slack_summary_format": "titles"}))
+    code, outputs = world.run("222")
+    assert (code, outputs["delivered"]) == (0, "true")
+    assert world.briefings()[0]["text"].endswith(daily.DEFAULT_INVITATION)
+    assert world.state is not None
+    assert world.state["last_canvas_invitation"] == daily.DEFAULT_INVITATION
+
+
 def refuse_checkpoint():
     raise RuntimeError("Checkpoint API failed")
 
@@ -897,9 +916,9 @@ def test_unsent_requests_are_retried_but_half_done_ones_are_uncertain():
         with pytest.raises(daily.SlackRejected, match="could not be reached"):
             slack.post("text", "cutoff/01.md", None)
         slack = slack_answering([{"ok": False, "error": "internal_error"}])
-        with pytest.raises(RuntimeError) as failed:
+        with pytest.raises(daily.BriefingFailure) as failed:
             slack.post("text", "cutoff/01.md", None)
-        assert not isinstance(failed.value, daily.SlackRejected)
+        assert failed.value.category == "slack"
 
 
 def test_attachment_error_names_files_that_should_be_gone():

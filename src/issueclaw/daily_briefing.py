@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -306,10 +307,9 @@ class Slack(SlackFiles):
         if not data.get("ok"):
             error = data.get("error", "unknown error")
             # Slack says part of these requests may have been carried out.
-            uncertain = error in {"fatal_error", "internal_error", "request_timeout"}
-            raise (RuntimeError if uncertain else SlackRejected)(
-                f"Slack {method}: {error}"
-            )
+            if error in {"fatal_error", "internal_error", "request_timeout"}:
+                raise BriefingFailure("slack", f"Slack {method}: {error}")
+            raise SlackRejected(f"Slack {method}: {error}")
         return data
 
     def find(self, key):
@@ -1672,6 +1672,8 @@ def main():
         write_output(failure_category=failure_category(error))
         if not isinstance(error, BriefingFailure):
             raise
+        if error.__cause__:
+            traceback.print_exception(error.__cause__)
         print("::error::" + describe(error), flush=True)
         sys.exit(1)
 
@@ -1871,6 +1873,8 @@ def publish_command(args, parser, config, state, store):
             "cutoff": cutoff,
         }
         store.save(state)
+    # The published closing line, which may be the standard one.
+    invitation = messages[0][1].rpartition("\n")[2]
     token = os.environ["SLACK_BOT_TOKEN"]
     slack = Slack(config["channel"], token)
     canvas = info.get("delivery_format") == "canvas"
@@ -1906,9 +1910,7 @@ def publish_command(args, parser, config, state, store):
         slack,
         store.save,
         canvas_invitation=(
-            invitation_of(args.out).strip()
-            if info.get("slack_summary_format") == "titles"
-            else None
+            invitation if info.get("slack_summary_format") == "titles" else None
         ),
         reviewed=(
             list(state.get("reviewed_prs", []))
