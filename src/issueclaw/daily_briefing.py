@@ -11,13 +11,18 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import httpx
 import yaml
 
 from issueclaw import briefing_media, briefing_pr_videos
@@ -29,6 +34,79 @@ from issueclaw import learning_videos as lessons
 from issueclaw import report_evidence as report
 from issueclaw import slack_canvas
 from issueclaw.slack_files import SlackFiles, SlackRejected, mrkdwn
+
+# chat.postMessage refuses markdown_text over 12,000 characters. The rest is room
+# for the Canvas link, lesson rules and coverage note added around the draft.
+SLACK_TEXT_LIMIT = 10_000
+ABANDONED_KEPT = 20
+DEFAULT_INVITATION = "Open the full report for the details."
+# What a malformed or rejected draft raises while it is being checked.
+DRAFT_ERRORS = (
+    RuntimeError,
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    slack_canvas.click.ClickException,
+)
+
+
+class BriefingFailure(RuntimeError):
+    """A failure whose reason the failure notice can explain to readers."""
+
+    def __init__(self, category, message):
+        super().__init__(message)
+        self.category = category
+
+
+@contextmanager
+def failing_as(category):
+    """Name the reason for any failure in this block, keeping a more specific one."""
+    try:
+        yield
+    except BriefingFailure:
+        raise
+    except Exception as error:
+        raise BriefingFailure(category, describe(error)) from error
+
+
+def failure_category(error):
+    if isinstance(error, BriefingFailure):
+        return error.category
+    if isinstance(error, (SlackRejected, httpx.HTTPError)):
+        return "slack"
+    if isinstance(error, report.EvidenceRequestError):
+        return "github_evidence"
+    return "unknown"
+
+
+def describe(error):
+    """One short line; HTTP errors are named only, since they quote signed URLs."""
+    if isinstance(error, (httpx.HTTPError, subprocess.SubprocessError)):
+        return type(error).__name__
+    return " ".join(str(error).split())[:500] or type(error).__name__
+
+
+def warn(message):
+    print("::warning::" + " ".join(message.split()), flush=True)
+
+
+def write_output(**values):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as output:
+            output.writelines(f"{key}={value}\n" for key, value in values.items())
+
+
+def best_effort(name, degraded, action):
+    """Run an optional step; a failure is recorded and never stops delivery."""
+    try:
+        return action()
+    except Exception as error:
+        degraded.append(name)
+        warn(f"Briefing continued without {name}: {describe(error)}")
+        return None
 
 
 def previous_cutoff(end, weekdays):
@@ -66,8 +144,61 @@ def coverage_window(config, now, last_cutoff=None, cutoff=None):
             config.get("weekdays", range(7)),
         ).astimezone(timezone.utc)
     if last_cutoff:
-        start = report.instant(last_cutoff)
+        zone, last = ZoneInfo(config["timezone"]), report.instant(last_cutoff)
+        behind = end.astimezone(zone).date() - last.astimezone(zone).date()
+        # Past the cap, summarize a normal window; coverage_note() names the gap.
+        if behind.days <= config.get("max_catchup_days", 4) or last >= start:
+            start = last
     return start, end
+
+
+def coverage_note(config, start, last_cutoff):
+    """One sentence naming the period no briefing covers; empty when there is none."""
+    if not last_cutoff or start <= report.instant(last_cutoff):
+        return ""
+    since, until = (
+        f"{moment:%-d %B %Y at %H:%M}"
+        for moment in (
+            instant.astimezone(ZoneInfo(config["timezone"]))
+            for instant in (report.instant(last_cutoff), start)
+        )
+    )
+    return (
+        f"Changes merged between {since} and {until} are not covered by any briefing."
+    )
+
+
+def abandon_draft(state, now, reason):
+    """Stop an unfinished draft from blocking a new one; the caller saves the state.
+
+    A posted top-level message means its readers got it, so its window is done.
+    Otherwise its receipts go too: they belong to content that no longer exists.
+    """
+    pending = state.pop("pending")
+    cutoff = pending["cutoff"]
+    receipt = state.get("messages", {}).get(cutoff + "/01-toplevel.md", {})
+    posted = "ts" in receipt
+    if posted:
+        last = state.get("last_cutoff")
+        if not last or report.instant(last) < report.instant(cutoff):
+            state["last_cutoff"] = cutoff
+    else:
+        for key in ("messages", "canvas", "lesson_videos"):
+            state.pop(key, None)
+    state["abandoned"] = (
+        state.get("abandoned", [])
+        + [
+            {
+                "cutoff": cutoff,
+                "run_id": pending.get("run_id"),
+                "delivered": posted,
+                "reason": reason,
+                "at": now.isoformat(),
+            }
+        ]
+    )[-ABANDONED_KEPT:]
+    outcome = "already posted" if posted else "never confirmed as posted"
+    warn(f"Abandoned the {cutoff} draft ({outcome}): {reason}")
 
 
 class StateStore:
@@ -126,17 +257,43 @@ class StateStore:
         }
         if self.sha:
             payload["sha"] = self.sha
-        result = self.api(f"repos/{self.repo}/contents/{self.path}", "PUT", payload)
-        if result is None:
-            raise RuntimeError("Checkpoint write returned no content")
-        self.sha = result["content"]["sha"]
+        endpoint = f"repos/{self.repo}/contents/{self.path}"
+        for attempt in range(3):
+            try:
+                result = self.api(endpoint, "PUT", payload)
+            except (RuntimeError, subprocess.TimeoutExpired):
+                # One lost response must not lose a briefing, but another writer's
+                # newer state must not be overwritten either.
+                if attempt == 2:
+                    raise
+                time.sleep(2)
+                current = self.api(f"{endpoint}?ref={self.branch}") or {}
+                if base64.b64decode(current.get("content", "")) == base64.b64decode(
+                    payload["content"]
+                ):
+                    self.sha = current["sha"]
+                    return
+                if current.get("sha") != self.sha:
+                    raise
+                continue
+            if result is None:
+                raise RuntimeError("Checkpoint write returned no content")
+            self.sha = result["content"]["sha"]
+            return
 
 
 class Slack(SlackFiles):
     def api(self, method, payload):
         response = None
         for attempt in range(4):
-            response = self.client.post(method, json=payload)
+            try:
+                response = self.client.post(method, json=payload)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # Never sent, so sending it again cannot post twice.
+                if attempt == 3:
+                    raise SlackRejected("Slack could not be reached") from None
+                time.sleep(2)
+                continue
             if response.status_code != 429:
                 break
             if attempt == 3:
@@ -147,7 +304,12 @@ class Slack(SlackFiles):
         response.raise_for_status()
         data = response.json()
         if not data.get("ok"):
-            raise SlackRejected(f"Slack {method}: {data.get('error', 'unknown error')}")
+            error = data.get("error", "unknown error")
+            # Slack says part of these requests may have been carried out.
+            uncertain = error in {"fatal_error", "internal_error", "request_timeout"}
+            raise (RuntimeError if uncertain else SlackRejected)(
+                f"Slack {method}: {error}"
+            )
         return data
 
     def find(self, key):
@@ -207,18 +369,6 @@ class Slack(SlackFiles):
                     break
         return None
 
-    def shared_ts(self, file, attempts=5):
-        """The timestamp of the message sharing `file` in this channel, once Slack shows it."""
-        for attempt in range(attempts):
-            shares = self.file_info(file).get("shares", {})
-            for kind in ("public", "private"):
-                found = shares.get(kind, {}).get(self.channel)
-                if found:
-                    return found[0]["ts"]
-            if attempt < attempts - 1:
-                time.sleep(2)
-        return None
-
     def post(self, text, key, thread):
         payload = slack_canvas.markdown_message_payload(
             text, self.channel, thread or ""
@@ -235,55 +385,18 @@ class Slack(SlackFiles):
         return message["ts"]
 
 
-def share_with_file(text, key, thread, video, state, slack, save):
-    """Post `text` as the comment of a shared video; None if Slack refuses the upload.
-
-    The file ID is known before the share, so an uncertain share is recovered
-    from the file's own shares rather than from message metadata.
-    """
-    ledger = state["messages"]
-    path, title = video
-    try:
-        file = slack.start_upload(path)
-    except SlackRejected:
-        return None
-    ledger[key] = {"intent": True, "file": file}
-    save(state)
-    try:
-        slack.complete_upload(file, title, comment=text, thread=thread)
-    except SlackRejected:
-        del ledger[key]
-        save(state)
-        return None
-    ts = slack.shared_ts(file)
-    if not ts:
-        raise RuntimeError("Shared video message not visible yet: rerun to recover it")
-    return ts
-
-
-def post_once(text, key, state, slack, save, thread=None, video=None):
+def post_once(text, key, state, slack, save, thread=None):
     """Checkpoint a post and recover uncertain acceptance before any retry."""
     ledger = state.setdefault("messages", {})
-    if key in ledger and "ts" not in ledger[key] and "file" in ledger[key]:
-        ts = slack.shared_ts(ledger[key]["file"])
-        if ts:
-            ledger[key] = {"ts": ts}
-        else:
-            del ledger[key]
-        save(state)
     if key in ledger and "ts" not in ledger[key]:
         recovered = slack.find(key)
         if not recovered:
-            raise RuntimeError(
-                "Uncertain Slack delivery: inspect thread before clearing checkpoint intent"
+            raise BriefingFailure(
+                "slack",
+                "Uncertain Slack delivery: inspect thread before clearing checkpoint intent",
             )
         ledger[key] = {"ts": recovered["ts"]}
         save(state)
-    if key not in ledger and video:
-        ts = share_with_file(text, key, thread, video, state, slack, save)
-        if ts:
-            ledger[key] = {"ts": ts}
-            save(state)
     if key not in ledger:
         ledger[key] = {"intent": True}
         save(state)
@@ -293,9 +406,22 @@ def post_once(text, key, state, slack, save, thread=None, video=None):
             del ledger[key]
             save(state)
             raise
+        except Exception:
+            # The response was lost, not necessarily the message: look before failing.
+            time.sleep(2)
+            slack.history = None
+            recovered = slack.find(key)
+            if not recovered:
+                raise
+            ts = recovered["ts"]
         ledger[key] = {"ts": ts}
         save(state)
     return ledger[key]["ts"]
+
+
+def already_delivered(state, cutoff):
+    last = state.get("last_cutoff")
+    return bool(last) and report.instant(last) >= report.instant(cutoff)
 
 
 def publish(
@@ -304,22 +430,18 @@ def publish(
     cutoff,
     slack,
     save,
-    videos=None,
     *,
     canvas_invitation=None,
-    finalize=None,
     taught=None,
     reviewed=None,
 ):
-    """Checkpoint every message; only a completely posted thread advances time.
+    """Post the briefing and finish its day; return what failed after delivery.
 
-    `videos` maps a message name to (path, title): that message is posted as
-    the comment on the shared video, or as plain text if Slack refuses the upload.
+    The day is done once the first message is posted. Replies are inventories that
+    the run's artifact keeps too, so a failed one is reported but not retried.
     """
-    if state.get("last_cutoff") and report.instant(
-        state["last_cutoff"]
-    ) >= report.instant(cutoff):
-        return
+    if already_delivered(state, cutoff):
+        return []
     # Completed cutoffs are guarded by last_cutoff; only the pending thread needs
     # receipts. Bound the state file instead of accumulating daily inventories.
     ledger = {
@@ -328,14 +450,21 @@ def publish(
         if key.startswith(cutoff + "/")
     }
     state["messages"] = ledger
-    thread = None
-    for name, text in messages:
-        key = cutoff + "/" + name
-        ts = post_once(text, key, state, slack, save, thread, (videos or {}).get(name))
-        if thread is None:
-            thread = ts
-    if finalize is not None:
-        finalize()
+    (name, text), *replies = messages
+    key = cutoff + "/" + name
+    # An abandoned draft for this same window may have been posted unseen.
+    if key not in ledger and any(
+        row["cutoff"] == cutoff for row in state.get("abandoned", [])
+    ):
+        if found := slack.find(key):
+            ledger[key] = {"ts": found["ts"]}
+    try:
+        thread = post_once(text, key, state, slack, save)
+    except Exception:
+        if "ts" not in ledger.get(key, {}):
+            raise
+        # Posted; only saving its receipt failed, and the checkpoint below repeats it.
+        thread = ledger[key]["ts"]
     state.pop("pending", None)
     state["last_cutoff"] = cutoff
     if canvas_invitation is not None:
@@ -345,11 +474,26 @@ def publish(
         state["taught_lessons"] = taught
     if reviewed is not None:
         state["reviewed_prs"] = reviewed
-    save(state)
+    degraded = []
+    best_effort("checkpoint", degraded, lambda: save(state))
+    for name, text in replies:
+        best_effort(
+            "inventory_replies",
+            degraded,
+            lambda: post_once(text, cutoff + "/" + name, state, slack, save, thread),
+        )
+    return degraded
 
 
 def attach_message_files(
-    slack, ts, file_ids, *, markdown=None, expected_text=None, replace=False
+    slack,
+    ts,
+    file_ids,
+    *,
+    what="video",
+    markdown=None,
+    expected_text=None,
+    replace=False,
 ):
     """Share existing uploads on the bot's TLDR, preserving its current text."""
     if not file_ids and markdown is None:
@@ -370,7 +514,7 @@ def attach_message_files(
         )
         message = next((m for m in data["messages"] if m["ts"] == ts), None)
         if message is None:
-            raise RuntimeError("Briefing message is not visible; cannot attach video")
+            raise RuntimeError(f"Message {ts} is not visible; cannot attach {what}")
         return message
 
     message = read_message()
@@ -398,6 +542,7 @@ def attach_message_files(
         if "blocks" in message:
             payload["blocks"] = message["blocks"]
     slack.api("chat.update", payload)
+    attached = set()
     for attempt in range(3):
         updated = read_message()
         attached = {file["id"] for file in updated.get("files", [])}
@@ -420,31 +565,42 @@ def attach_message_files(
             return
         if attempt < 2:
             time.sleep(2)
-    raise RuntimeError("Video attachment is not visible; retry the prepared briefing")
+    absent = sorted(set(file_ids) - attached)
+    problem = (
+        f"does not show the {what} ({', '.join(absent)})"
+        if absent
+        else f"still shows other files ({', '.join(sorted(attached - set(file_ids)))})"
+    )
+    raise RuntimeError(f"Slack accepted the update, but message {ts} {problem}")
 
 
-def finish_canvas_delivery(
-    state, cutoff, parent_name, canvas_id, video_summary, slack, save
-):
-    """Keep the Canvas card on the report; share its videos on one separate post."""
+def attach_canvas_card(state, cutoff, parent_name, slack):
+    """Show the Canvas as a card on the message, which already links to it."""
     parent = state["messages"][cutoff + "/" + parent_name]["ts"]
-    attach_message_files(slack, parent, [canvas_id], replace=True)
-    if not video_summary:
-        return None
-    text, files = video_summary
-    key = cutoff + "/02-learning-video.md"
-    ts = post_once(text, key, state, slack, save)
-    attach_message_files(slack, ts, files, replace=True)
+    canvas_id = state["canvas"]["receipt"]["canvas_id"]
+    attach_message_files(slack, parent, [canvas_id], what="Canvas card", replace=True)
+
+
+def post_learning_videos(state, cutoff, summary, slack, save):
+    """Share the lesson videos on one separate channel post."""
+    text, files = summary
+    ts = post_once(text, cutoff + "/02-learning-video.md", state, slack, save)
+    attach_message_files(slack, ts, files, what="learning video", replace=True)
     return ts
 
 
-def learning_video_summary(found, file_ids):
-    if not file_ids:
-        return None
+def learning_video_summary(found, file_ids, permalinks=None):
+    """The video post: one line a lesson, linked so it works without the attachment."""
     if not found:
         raise ValueError("Video delivery needs a learning summary")
-    # One short line below the Canvas post; the video and full Canvas hold detail.
-    return (lessons.tldr_line(found).strip(), file_ids)
+    lines = []
+    for lesson in found:
+        link = (permalinks or {}).get(str(lesson.get("n")))
+        lines.append(
+            lessons.tldr_line([lesson]).strip()
+            + (f" [Watch the video]({link})" if link else "")
+        )
+    return "\n".join(lines), file_ids
 
 
 def repair_video_attachment(
@@ -463,13 +619,21 @@ def repair_video_attachment(
             raise ValueError(
                 "Split delivery and formatting repairs are separate operations"
             )
-        canvas_id = state["canvas"]["receipt"]["canvas_id"]
-        ts = finish_canvas_delivery(
+        attach_canvas_card(state, cutoff, delivery["files"][0], slack)
+        ts = post_learning_videos(
             state,
             cutoff,
-            delivery["files"][0],
-            canvas_id,
-            learning_video_summary(lessons.lessons_of(out), file_ids),
+            learning_video_summary(
+                lessons.lessons_of(out),
+                file_ids,
+                {
+                    n: row["permalink"]
+                    for n, row in state.get("lesson_videos", {})
+                    .get("files", {})
+                    .items()
+                    if row.get("permalink")
+                },
+            ),
             slack,
             save,
         )
@@ -494,6 +658,7 @@ def repair_video_attachment(
         )
         titles = info.get("slack_summary_format") == "titles"
         actions = info.get("slack_summary_format") == "actions"
+        markdown = slack_text(markdown, info)
         if not actions:
             markdown = lessons.with_rules(
                 markdown,
@@ -532,11 +697,10 @@ def read_ticket(path):
     return {"path": str(path), "metadata": data, "body": pieces[2]}
 
 
-def prepare(config, mirror, out, state, now, cutoff=None):
-    out.mkdir(parents=True, exist_ok=True)
-    if state.get("pending"):
-        pending = state["pending"]
-        env = dict(os.environ, GH_TOKEN=os.environ["GITHUB_TOKEN"])
+def resume_draft(config, out, pending):
+    """Restore the unfinished draft's artifact into `out`, all of it or none."""
+    with tempfile.TemporaryDirectory(dir=out.parent) as folder:
+        draft = Path(folder)
         subprocess.run(
             [
                 "gh",
@@ -548,18 +712,35 @@ def prepare(config, mirror, out, state, now, cutoff=None):
                 "-n",
                 "daily-learning-briefing",
                 "-D",
-                str(out),
+                folder,
             ],
-            env=env,
+            env=dict(os.environ, GH_TOKEN=os.environ["GITHUB_TOKEN"]),
             check=True,
             timeout=180,
             capture_output=True,
         )
-        prepared_config(config, out)
-        info = json.loads((out / "window.json").read_text())
+        prepared_config(config, draft)
+        info = json.loads((draft / "window.json").read_text())
         info["resume"] = True
-        write_json(out / "window.json", info)
-        return
+        write_json(draft / "window.json", info)
+        shutil.copytree(draft, out, dirs_exist_ok=True)
+
+
+def prepare(config, mirror, out, state, now, cutoff=None, *, save):
+    out.mkdir(parents=True, exist_ok=True)
+    if pending := state.get("pending"):
+        zone = ZoneInfo(config["timezone"])
+        day = report.instant(pending["cutoff"]).astimezone(zone).date()
+        if day >= now.astimezone(zone).date():
+            try:
+                resume_draft(config, out, pending)
+                return
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                reason = f"its artifact cannot be reused ({describe(error)})"
+        else:
+            reason = "it belongs to an earlier day"
+        abandon_draft(state, now, reason)
+        save(state)
     write_json(out / "briefing-config.json", config)
     start, end = coverage_window(config, now, state.get("last_cutoff"), cutoff)
     if state.get("last_cutoff"):
@@ -571,11 +752,17 @@ def prepare(config, mirror, out, state, now, cutoff=None):
             )
             return
     history_start = min(start, end - timedelta(days=30))
-    manifest = report.collect(
-        config, history_start, end, out / "evidence", include_open=True, compact=True
-    )
-    if not manifest["complete"]:
-        raise RuntimeError("Incomplete GitHub evidence; publication is blocked")
+    with failing_as("github_evidence"):
+        manifest = report.collect(
+            config,
+            history_start,
+            end,
+            out / "evidence",
+            include_open=True,
+            compact=True,
+        )
+        if not manifest["complete"]:
+            raise RuntimeError("Incomplete GitHub evidence; publication is blocked")
     tickets = set()
     inventory = []
     reading_index = []
@@ -704,7 +891,8 @@ def prepare(config, mirror, out, state, now, cutoff=None):
                 ).stdout.strip()
                 if changed:
                     related_files.append(ticket)
-    ci = [collect_default_branch_ci(repo).model_dump() for repo in config["repos"]]
+    with failing_as("github_evidence"):
+        ci = [collect_default_branch_ci(repo).model_dump() for repo in config["repos"]]
     freshness = subprocess.check_output(
         ["git", "log", "-1", "--format=%H %cI"], cwd=mirror, text=True
     ).strip()
@@ -718,6 +906,7 @@ def prepare(config, mirror, out, state, now, cutoff=None):
             "snapshot_as_of": now.isoformat(),
             "mirror_commit": freshness,
             "already_posted": False,
+            "coverage_note": coverage_note(config, start, state.get("last_cutoff")),
             "previous_canvas_invitation": state.get("last_canvas_invitation"),
             # lessons already taught, so the briefing picks something new
             "previous_lessons": state.get("taught_lessons", []),
@@ -844,8 +1033,8 @@ def delivery_digest(out, messages):
 def upload_lesson_videos(out, state, save, slack):
     """Upload each lesson's video privately for the Canvas; {n: permalink}.
 
-    An upload Slack refuses (e.g. a missing files:write scope) is recorded as
-    skipped, so a retried publication builds the identical Canvas without it.
+    A failed upload (e.g. a missing files:write scope) is recorded as skipped, so a
+    retried publication builds the identical Canvas without it.
     """
     cutoff = json.loads((out / "delivery.json").read_text())["cutoff"]
     if state.get("lesson_videos", {}).get("cutoff") != cutoff:
@@ -871,8 +1060,8 @@ def upload_lesson_videos(out, state, save, slack):
                 receipts[n] = receipt
                 save(state)
                 receipt["permalink"] = slack.file_info(file)["permalink"]
-        except SlackRejected as error:
-            receipt = {"skipped": str(error)}
+        except Exception as error:
+            receipt = {**receipt, "skipped": describe(error)}
         receipts[n] = receipt
         save(state)
     return {n: r["permalink"] for n, r in receipts.items() if r.get("permalink")}
@@ -885,26 +1074,37 @@ def publish_canvas(out, config, state, save, token, permalinks=None):
     if state.get("canvas", {}).get("cutoff") != cutoff:
         state["canvas"] = {"cutoff": cutoff, "receipt": {}}
     path = out / "canvas-state.json"
-    write_json(path, state["canvas"]["receipt"])
+    content = lessons.fill_placeholders(
+        (out / "canvas.md").read_text(encoding="utf-8"),
+        lessons.lessons_of(out),
+        permalinks or {},
+    )
 
     def checkpoint(receipt):
         state["canvas"]["receipt"] = receipt
         save(state)
 
-    return asyncio.run(
-        slack_canvas.publish(
-            lessons.fill_placeholders(
-                (out / "canvas.md").read_text(encoding="utf-8"),
-                lessons.lessons_of(out),
-                permalinks or {},
-            ),
-            delivery["canvas_title"],
-            config["channel"],
-            path,
-            token,
-            on_save=checkpoint,
+    def attempt():
+        write_json(path, state["canvas"]["receipt"])
+        return asyncio.run(
+            slack_canvas.publish(
+                content,
+                delivery["canvas_title"],
+                config["channel"],
+                path,
+                token,
+                on_save=checkpoint,
+            )
         )
-    )
+
+    try:
+        return attempt()
+    except Exception:
+        # A Canvas that exists but whose link could not be read deserves another look.
+        if not state["canvas"]["receipt"].get("canvas_id"):
+            raise
+        time.sleep(2)
+        return attempt()
 
 
 def review_learning_evidence(records):
@@ -993,21 +1193,26 @@ def validate_coverage(inventory, audit):
         raise RuntimeError("PR coverage audit must explain each inventory entry once")
 
 
-def canvas_title_summary(content, title, invitation, previous=None):
-    """Use the narrative's own headings; appendix inventories are added later."""
+def canvas_title_summary(content, title, invitation, previous, problems):
+    """Use the narrative's own headings; appendix inventories are added later.
+
+    Editorial problems are appended to `problems`; the returned text is usable anyway.
+    """
     invitation = invitation.strip()
 
     def normalized(text):
         return " ".join((text or "").split()).casefold()
 
+    problem = None
     if not invitation or "\n" in invitation or len(invitation.split()) > 25:
-        raise RuntimeError("Canvas invitation must be one short line, at most 25 words")
-    if re.search(r"[\[\]<>]|https?://", invitation):
-        raise RuntimeError(
-            "Canvas invitation must be plain text without an invented link"
-        )
-    if normalized(invitation) == normalized(previous):
-        raise RuntimeError("Canvas invitation must differ from the previous briefing")
+        problem = "Canvas invitation must be one short line, at most 25 words"
+    elif re.search(r"[\[\]<>]|https?://", invitation):
+        problem = "Canvas invitation must be plain text without an invented link"
+    elif normalized(invitation) == normalized(previous):
+        problem = "Canvas invitation must differ from the previous briefing"
+    if problem:
+        problems.append(problem)
+        invitation = DEFAULT_INVITATION
     headings, fence = [], None
     for line in content.splitlines():
         marker = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
@@ -1031,7 +1236,7 @@ def canvas_title_summary(content, title, invitation, previous=None):
         has_children = index + 1 < len(headings) and headings[index + 1][0] > level
         if text.casefold() in grouped_sections:
             if not has_children:
-                raise RuntimeError(
+                problems.append(
                     f"Canvas section {text} needs concrete subheadings for Slack sub-items"
                 )
             section_level = level
@@ -1047,34 +1252,53 @@ def canvas_title_summary(content, title, invitation, previous=None):
     return f"**{title}**\n\n" + "\n".join(topics) + "\n\n" + invitation
 
 
-def canvas_action_summary(summary, title):
-    """Render editorial action/awareness bullets without duplicating lesson posts."""
+def canvas_action_summary(summary, title, problems):
+    """Render editorial action/awareness bullets without duplicating lesson posts.
+
+    Counts and lengths go to `problems`. Extra awareness items are cut, since the
+    Canvas has them; an extra action never is, because someone may be waiting on it.
+    """
     keys = {"needs_attention", "for_awareness"}
     if not isinstance(summary, dict) or set(summary) != keys:
         raise RuntimeError("slack-summary.json needs needs_attention and for_awareness")
     for key, limit in (("needs_attention", 8), ("for_awareness", 3)):
         items = summary[key]
-        if not isinstance(items, list) or len(items) > limit:
-            raise RuntimeError(f"{key} must be an array of at most {limit} bullets")
-        for item in items:
-            if (
-                not isinstance(item, str)
-                or not item.strip()
-                or "\n" in item
-                or "\r" in item
-            ):
-                raise RuntimeError(f"{key} needs nonempty single-line bullet text")
-    attention = summary["needs_attention"] or ["No verified actions needed."]
-    awareness = summary["for_awareness"] or ["No material changes in this window."]
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            raise RuntimeError(f"{key} must be an array of bullet texts")
+        if len(items) > limit:
+            problems.append(f"{key} must be an array of at most {limit} bullets")
+        if any(not item.strip() or len(item.splitlines()) > 1 for item in items):
+            problems.append(f"{key} needs nonempty single-line bullet text")
+    attention, awareness = (
+        [" ".join(item.split()) for item in summary[key] if item.strip()]
+        for key in ("needs_attention", "for_awareness")
+    )
+    attention = attention or ["No verified actions needed."]
+    awareness = awareness[:3] or ["No material changes in this window."]
     text = (
         f"**{title}**\n\n**🔴 Needs attention**\n\n"
-        + "\n".join("- " + item.strip() for item in attention)
+        + "\n".join("- " + item for item in attention)
         + "\n\n\n**🟢 For awareness**\n\n"
-        + "\n".join("- " + item.strip() for item in awareness)
+        + "\n".join("- " + item for item in awareness)
     )
     if len(text.split()) > 300:
-        raise RuntimeError("Action summary exceeds 300 words; group related requests")
+        problems.append("Action summary exceeds 300 words; group related requests")
     return text
+
+
+def slack_text(text, info):
+    """The draft as Slack gets it: within its size limit, with any coverage gap named."""
+    if len(text) > SLACK_TEXT_LIMIT:
+        kept, newline, _ = text[:SLACK_TEXT_LIMIT].rpartition("\n")
+        text = (kept if newline else text[:SLACK_TEXT_LIMIT]).rstrip()
+        text += "\n\nShortened to fit in Slack."
+    note = info.get("coverage_note")
+    if not note:
+        return text
+    if info.get("slack_summary_format") == "titles":
+        body, _, invitation = text.rpartition("\n")
+        return f"{body}\n{note}\n\n{invitation}"
+    return f"{text}\n\n{note}"
 
 
 def canvas_message_link(text, url, *, titles=False, bottom=False):
@@ -1084,7 +1308,13 @@ def canvas_message_link(text, url, *, titles=False, bottom=False):
 
 
 def canvas_slack_message(text, url, info, found):
-    """Keep lesson takeaways in the follow-up post for action-first briefings."""
+    """Keep lesson takeaways in the follow-up post for action-first briefings.
+
+    Without a Canvas the message still carries the people, actions and PR links, so
+    it is worth posting; it says that the full report is missing.
+    """
+    if url is None:
+        return text + "\n\nThe full report could not be added to Slack this time."
     if info.get("slack_summary_format") == "actions":
         return canvas_message_link(text, url, bottom=True)
     titles = info.get("slack_summary_format") == "titles"
@@ -1093,7 +1323,14 @@ def canvas_slack_message(text, url, info, found):
     )
 
 
-def validate_output(out):
+def validate_output(out, *, strict=False):
+    """Check the draft, build the Canvas text and return the Slack messages.
+
+    Evidence, citation, coverage and provenance problems always raise. Counts and
+    lengths raise only when `strict`, while the model can still fix them; after that
+    a slightly long briefing beats none, so they are warnings.
+    """
+    problems = []
     info = json.loads((out / "window.json").read_text())
     if info.get("already_posted"):
         return []
@@ -1144,28 +1381,32 @@ def validate_output(out):
         text = canvas_title_summary(
             narrative,
             delivery["canvas_title"],
-            (out / "canvas-invitation.md").read_text(encoding="utf-8"),
+            invitation_of(out),
             info.get("previous_canvas_invitation"),
+            problems,
         )
         (out / "messages/01-toplevel.md").write_text(text + "\n", encoding="utf-8")
     elif action_summary:
         text = canvas_action_summary(
             json.loads((out / "slack-summary.json").read_text(encoding="utf-8")),
             delivery["canvas_title"],
+            problems,
         )
         (out / "messages/01-toplevel.md").write_text(text + "\n", encoding="utf-8")
     messages = [
         (name, (out / "messages" / name).read_text(encoding="utf-8").strip())
         for name in delivery["files"]
     ]
-    if any(not text or len(text) > 15000 for _, text in messages):
-        raise RuntimeError("Missing, empty or oversized briefing message")
+    if any(not text for _, text in messages):
+        raise RuntimeError("Missing or empty briefing message")
+    if any(len(text) > SLACK_TEXT_LIMIT for _, text in messages):
+        problems.append(f"Slack message exceeds {SLACK_TEXT_LIMIT} characters")
     inventory = json.loads((out / "inventory.json").read_text())
     canvas_mode = info.get("delivery_format") == "canvas"
     if not (title_summary or action_summary) and len(messages[0][1].split()) > (
         180 if canvas_mode else 550
     ):
-        raise RuntimeError(
+        problems.append(
             "TLDR exceeds 180 words"
             if canvas_mode
             else "Top-level briefing exceeds 550 words"
@@ -1201,7 +1442,7 @@ def validate_output(out):
                 if row.get("state") in {"open", "draft"} and row["url"] in cited_urls
             ]
             if len(linked_open) > 8:
-                raise RuntimeError("Curated report must cite at most 8 open/draft PRs")
+                problems.append("Curated report must cite at most 8 open/draft PRs")
         if info.get("canvas_inventory") == "merged":
             merged = [row for row in inventory if row.get("state") == "merged"]
             content += "\n\n## Merged PRs in this window\n\n"
@@ -1236,7 +1477,38 @@ def validate_output(out):
             content += "\n\n## Complete PR and ticket inventory\n\n" + canvas_inventory
         slack_canvas.validate_content(content)
         (out / "canvas.md").write_text(content, encoding="utf-8")
-    return messages
+    if problems and strict:
+        raise RuntimeError("; ".join(problems))
+    for problem in problems:
+        warn(f"Published despite an editorial rule: {problem}")
+    (name, text), *replies = messages
+    return [(name, slack_text(text, info)), *replies]
+
+
+def invitation_of(out):
+    path = out / "canvas-invitation.md"
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def model_failure(log):
+    """Why the CLI failed, from its own events; never from evidence the log quotes."""
+    reason = ""
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            reason = line
+            continue
+        if not isinstance(event, dict):
+            continue
+        message = event.get("message")
+        if event.get("type") == "result":
+            reason = event.get("result") or event.get("subtype") or reason
+        elif isinstance(message, dict) and message.get("model") == "<synthetic>":
+            reason = " ".join(
+                part.get("text", "") for part in message.get("content", [])
+            )
+    return " ".join(str(reason).split())[:300]
 
 
 def generate(out, prompt, revision_notes=""):
@@ -1283,53 +1555,69 @@ def generate(out, prompt, revision_notes=""):
             lessons.ADVISOR,
             lessons.SUBAGENT,
         )
-        try:
-            with (out / log_name).open("w", encoding="utf-8") as log:
-                tracing_args, agent_env = claude_tracing(
-                    out / "text-traces", log_name.removesuffix(".log")
+        log_path = out / log_name
+        for attempt in range(2):
+            try:
+                with log_path.open("w", encoding="utf-8") as log:
+                    tracing_args, agent_env = claude_tracing(
+                        out / "text-traces", log_name.removesuffix(".log")
+                    )
+                    subprocess.run(
+                        [
+                            "claude",
+                            "-p",
+                            text,
+                            "--dangerously-skip-permissions",
+                            "--model",
+                            lessons.MODEL,
+                            "--advisor",
+                            lessons.ADVISOR,
+                            "--output-format",
+                            "stream-json",
+                            "--verbose",
+                        ]
+                        + tracing_args,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        env=dict(
+                            agent_env, CLAUDE_CODE_SUBAGENT_MODEL=lessons.SUBAGENT
+                        ),
+                        check=True,
+                    )
+                break
+            except (OSError, subprocess.CalledProcessError) as error:
+                # Its text holds the whole prompt, so report the CLI's reason instead.
+                reason = model_failure(log_path) or describe(error)
+            finally:
+                write_json(out / "generation-metrics.json", cost_metrics(out))
+            if re.search(r"API usage limits?|usage limit reached", reason, re.I):
+                raise BriefingFailure(
+                    "ai_usage_limit", f"The AI usage limit was reached: {reason}"
                 )
-                subprocess.run(
-                    [
-                        "claude",
-                        "-p",
-                        text,
-                        "--dangerously-skip-permissions",
-                        "--model",
-                        lessons.MODEL,
-                        "--advisor",
-                        lessons.ADVISOR,
-                        "--output-format",
-                        "stream-json",
-                        "--verbose",
-                    ]
-                    + tracing_args,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    env=dict(agent_env, CLAUDE_CODE_SUBAGENT_MODEL=lessons.SUBAGENT),
-                    check=True,
-                )
-        finally:
-            write_json(out / "generation-metrics.json", cost_metrics(out))
+            if attempt or re.search(r"API Error: 40[0134]\b", reason):
+                raise BriefingFailure("ai_error", f"The model run failed: {reason}")
+            warn(f"Retrying the model once after: {reason}")
+            log_path.replace(out / log_name.replace(".log", "-failed.log"))
         if any(
             not p.exists() or hashlib.sha256(p.read_bytes()).hexdigest() != digest
             for p, digest in protected.items()
         ):
-            raise RuntimeError("Prepared evidence changed during generation")
+            raise BriefingFailure(
+                "draft_rejected", "Prepared evidence changed during generation"
+            )
 
     if revision_notes or not (out / "messages/01-toplevel.md").exists():
         run_model(instructions, "generation.log")
     for attempt in range(3):
         try:
-            validate_output(out)
+            # The last draft is judged leniently: no revision is left to fix style.
+            validate_output(out, strict=attempt < 2)
             return
-        except (
-            RuntimeError,
-            OSError,
-            ValueError,
-            slack_canvas.click.ClickException,
-        ) as error:
+        except DRAFT_ERRORS as error:
             if attempt == 2:
-                raise
+                raise BriefingFailure(
+                    "draft_rejected", f"Draft rejected: {describe(error)}"
+                ) from error
             repair = (
                 instructions + "\n\nRevise the EXISTING generated draft and audits. "
                 "Keep the prepared evidence and inventory messages unchanged. "
@@ -1357,10 +1645,35 @@ def generate(out, prompt, revision_notes=""):
                 f"Validation failure: {error}"
             )
             (out / f"revision-{attempt + 1}.txt").write_text(str(error))
-            run_model(repair, f"revision-{attempt + 1}.log")
+            try:
+                run_model(repair, f"revision-{attempt + 1}.log")
+            except BriefingFailure as failure:
+                if failure.category == "draft_rejected":
+                    raise
+                # Without the model, a draft with only editorial problems still counts.
+                try:
+                    validate_output(out)
+                except DRAFT_ERRORS:
+                    raise failure from None
+                warn(f"Kept the draft without its last revision: {failure}")
+                return
 
 
 def main():
+    """Run one command, naming the reason of any failure for the workflow."""
+    try:
+        run()
+    except (Exception, SystemExit) as error:
+        if isinstance(error, SystemExit) and not error.code:
+            raise
+        write_output(failure_category=failure_category(error))
+        if not isinstance(error, BriefingFailure):
+            raise
+        print("::error::" + describe(error), flush=True)
+        sys.exit(1)
+
+
+def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
@@ -1514,109 +1827,132 @@ def main():
             state,
             datetime.now(timezone.utc),
             args.cutoff,
+            save=store.save,
         )
         return
-    messages = validate_output(args.out)
-    if not messages:
+    if args.command == "publish":
+        write_output(delivered="false")
+        publish_command(args, parser, config, state, store)
+        return
+    with failing_as("draft_rejected"):
+        validate_output(args.out)
+
+
+def publish_command(args, parser, config, state, store):
+    info = json.loads((args.out / "window.json").read_text())
+    if info.get("already_posted"):
+        write_output(delivered="true", degraded="")
         return
     delivery = json.loads((args.out / "delivery.json").read_text())
-    if args.command == "publish":
-        if state.get("last_cutoff") and report.instant(
-            state["last_cutoff"]
-        ) >= report.instant(delivery["cutoff"]):
-            return
-        if args.isolated:
-            parser.error("isolated previews cannot publish")
+    cutoff = delivery["cutoff"]
+    if already_delivered(state, cutoff):
+        write_output(delivered="true", degraded="")
+        return
+    if args.isolated:
+        parser.error("isolated previews cannot publish")
+    with failing_as("draft_rejected"):
+        messages = validate_output(args.out)
         digest = delivery_digest(args.out, messages)
-        if state.get("pending") and state["pending"]["digest"] != digest:
-            raise RuntimeError(
-                "Prepared messages differ from the partially posted thread"
-            )
-        if not state.get("pending"):
-            state["pending"] = {
-                "run_id": os.environ["GITHUB_RUN_ID"],
-                "digest": digest,
-                "cutoff": delivery["cutoff"],
-            }
-            store.save(state)
-        slack = Slack(config["channel"], os.environ["SLACK_BOT_TOKEN"])
-        finalize = None
-        info = json.loads((args.out / "window.json").read_text())
-        titles = info.get("slack_summary_format") == "titles"
-        found = []
-        if info.get("delivery_format") == "canvas":
-            found = lessons.lessons_of(args.out)
-            permalinks = upload_lesson_videos(args.out, state, store.save, slack)
-            url = publish_canvas(
-                args.out,
-                config,
-                state,
-                store.save,
-                os.environ["SLACK_BOT_TOKEN"],
-                permalinks,
-            )
-            messages = [
-                (
-                    name,
-                    canvas_slack_message(text, url, info, found),
-                )
-                for name, text in messages
-            ]
-            files = [
-                receipt["file"]
-                for receipt in state["lesson_videos"]["files"].values()
-                if receipt.get("permalink")
-            ]
-
-            # The Canvas owns the report's card. Videos have their own channel post,
-            # with both receipts complete before advancing the coverage cutoff.
-            def attach_videos():
-                finish_canvas_delivery(
-                    state,
-                    delivery["cutoff"],
-                    messages[0][0],
-                    state["canvas"]["receipt"]["canvas_id"],
-                    learning_video_summary(
-                        [lesson for lesson in found if str(lesson["n"]) in permalinks],
-                        files,
-                    ),
-                    slack,
-                    store.save,
-                )
-
-            finalize = attach_videos
-
-        invitation = (
-            (args.out / "canvas-invitation.md").read_text(encoding="utf-8").strip()
-            if titles
-            else None
+    if state.get("pending") and state["pending"]["digest"] != digest:
+        abandon_draft(
+            state, datetime.now(timezone.utc), "another draft is being published"
         )
-        publish(
-            messages,
-            state,
-            delivery["cutoff"],
-            slack,
-            store.save,
-            canvas_invitation=invitation,
-            finalize=finalize,
-            reviewed=(
-                list(state.get("reviewed_prs", []))
-                + [
-                    {
-                        "pr": lesson["pr"],
-                        "head_sha": lesson["head_sha"],
-                        "date": delivery["cutoff"][:10],
-                    }
-                    for lesson in found
-                    if lesson.get("kind") == "review"
-                ]
-            )[-60:],
-            taught=lessons.remember(
-                state.get("taught_lessons"), found, delivery["cutoff"][:10]
+        store.save(state)
+        if already_delivered(state, cutoff):
+            write_output(delivered="true", degraded="")
+            return
+    if not state.get("pending"):
+        state["pending"] = {
+            "run_id": os.environ["GITHUB_RUN_ID"],
+            "digest": digest,
+            "cutoff": cutoff,
+        }
+        store.save(state)
+    token = os.environ["SLACK_BOT_TOKEN"]
+    slack = Slack(config["channel"], token)
+    canvas = info.get("delivery_format") == "canvas"
+    found = lessons.lessons_of(args.out) if canvas else []
+    videos = [lesson for lesson in found if lesson["video"]]
+    degraded, permalinks, url = [], {}, None
+    if canvas:
+        permalinks = (
+            best_effort(
+                "learning_video",
+                degraded,
+                lambda: upload_lesson_videos(args.out, state, store.save, slack),
+            )
+            or {}
+        )
+        url = best_effort(
+            "canvas",
+            degraded,
+            lambda: publish_canvas(
+                args.out, config, state, store.save, token, permalinks
             ),
         )
-
-        write_json(args.out / "publication-state.json", state)
+        messages = [
+            (name, canvas_slack_message(text, url, info, found))
+            for name, text in messages
+        ]
+    # A lesson nobody could open in the Canvas was not taught.
+    taught = found if url else []
+    degraded += publish(
+        messages,
+        state,
+        cutoff,
+        slack,
+        store.save,
+        canvas_invitation=(
+            invitation_of(args.out).strip()
+            if info.get("slack_summary_format") == "titles"
+            else None
+        ),
+        reviewed=(
+            list(state.get("reviewed_prs", []))
+            + [
+                {
+                    "pr": lesson["pr"],
+                    "head_sha": lesson["head_sha"],
+                    "date": cutoff[:10],
+                }
+                for lesson in taught
+                if lesson.get("kind") == "review"
+            ]
+        )[-60:],
+        taught=lessons.remember(state.get("taught_lessons"), taught, cutoff[:10]),
+    )
+    # Written now, so a cancelled or crashed optional step cannot deny the delivery.
+    write_output(delivered="true")
+    if url:
+        best_effort(
+            "canvas_card",
+            degraded,
+            lambda: attach_canvas_card(state, cutoff, messages[0][0], slack),
+        )
+    if len(permalinks) < len(videos):
+        degraded.append("learning_video")
+        receipts = state.get("lesson_videos", {}).get("files", {}).values()
+        reasons = {row["skipped"] for row in receipts if row.get("skipped")}
+        warn("Some learning videos were not uploaded: " + "; ".join(sorted(reasons)))
+    uploaded = [lesson for lesson in videos if str(lesson["n"]) in permalinks]
+    if uploaded:
+        files = [
+            state["lesson_videos"]["files"][str(lesson["n"])]["file"]
+            for lesson in uploaded
+        ]
+        best_effort(
+            "learning_video",
+            degraded,
+            lambda: post_learning_videos(
+                state,
+                cutoff,
+                learning_video_summary(uploaded, files, permalinks),
+                slack,
+                store.save,
+            ),
+        )
+    write_output(degraded=",".join(dict.fromkeys(degraded)))
+    write_json(args.out / "publication-state.json", state)
 
 
 if __name__ == "__main__":

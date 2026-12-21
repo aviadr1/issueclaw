@@ -142,10 +142,10 @@ def verify_traces(out: Path):
 
 def cost_metrics(out: Path) -> dict:
     """Use one final CLI result per invocation; never sum repeated usage events."""
-    logs = sorted(out.glob("generation.log")) + sorted(
+    logs = sorted(out.glob("generation*.log")) + sorted(
         path
         for path in out.glob("revision-*.log")
-        if re.fullmatch(r"revision-\d+\.log", path.name)
+        if re.fullmatch(r"revision-\d+(-failed)?\.log", path.name)
     )
     invocations = []
     for path in logs:
