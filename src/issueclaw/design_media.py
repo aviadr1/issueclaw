@@ -266,10 +266,10 @@ async def capture(config, out, browser):
     save()
     limit = config.get("max_previews", 40)
     found = sum(len(pr["routes"]) for pr in manifest["prs"])
-    selected = select_previews(manifest["prs"], limit)
+    to_open = select_previews(manifest["prs"], limit)
     if found > limit:
         print(
-            f"::warning::Found {found} previews, capturing {len(selected)}: those "
+            f"::warning::Found {found} previews, capturing {len(to_open)}: those "
             "the pull requests name themselves first, newest work first"
         )
     for pr in manifest["prs"]:
@@ -283,7 +283,7 @@ async def capture(config, out, browser):
                 "screens": [],
             }
             manifest["previews"].append(evidence)
-            if (pr["url"], url) not in selected:
+            if (pr["url"], url) not in to_open:
                 evidence["status"] = "not_selected"
                 evidence["error"] = (
                     f"Not opened: more than {limit} previews are open. "
