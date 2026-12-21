@@ -69,8 +69,7 @@ jobs:
           sparse-checkout: .sync
       - uses: astral-sh/setup-uv@v6
         with:
-          # Locked dependencies install in about two seconds; restoring and
-          # saving a cache on every hourly run costs more than it saves.
+          # The few locked dependencies install in about two seconds without it.
           enable-cache: false
       - name: Install pinned replay runtime
         env:
