@@ -1,0 +1,59 @@
+name: Slack canary (reusable)
+
+# Tries every Slack feature the reports rely on, in a test channel, and deletes
+# what it made. See docs/report-health.md.
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: 'ID of a test channel the bot is in; report channels are refused'
+        type: string
+        required: true
+      config:
+        description: 'Path of report-health.json in the calling repository'
+        type: string
+        required: true
+      tooling-ref:
+        description: 'Reviewed issueclaw commit'
+        type: string
+        required: true
+      runner:
+        description: 'Any runner label'
+        type: string
+        default: ubuntu-24.04
+    secrets:
+      SLACK_BOT_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: aviadr1/issueclaw
+          ref: ${{ inputs.tooling-ref }}
+          path: .report-tools
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the locked tools
+        run: uv sync --project .report-tools --locked --no-dev
+      - name: Try the Slack features the reports use
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          CANARY_CHANNEL: ${{ inputs.channel }}
+          REPORT_CONFIG: ${{ inputs.config }}
+        run: |
+          .report-tools/.venv/bin/python -m issueclaw.slack_canary \
+            --channel "$CANARY_CHANNEL" --report-config "$REPORT_CONFIG"
