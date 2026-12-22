@@ -46,14 +46,10 @@ Tell the biggest real use, not the easiest to source. List the uses you found in
 across repositories and days, and pick the one a colleague would retell. Lead with
 the strongest true result and never inflate it.
 
-Search hard for those uses: the draft may have missed them. Read the whole PR that introduced
-it, its comments and the CI runs it links. Search the whole organization, including repositories
-of other teams, for its command, older names, package and workflow (`gh search prs --owner`,
-`gh search code --owner`), months back. Look for traces that were removed: labels that start an
-environment are usually taken off before merge, so read the PR timeline
-(`gh api repos/O/R/issues/N/timeline --paginate`) and count the runs of the workflow they start.
-Record each search and what it returned. "I found none" describes your search. Never say a
-capability is unused.
+If the draft names no good use, make a reasonable effort to find one: skim the PR that introduced
+the capability and what it links, then do a search or two for its name across the organization
+(`gh search prs --owner`). Stop when you have a good story, or when a few searches find nothing.
+"I found none" describes your search. Never say a capability is unused.
 
 If you find no recorded use, still make the video when the capability is useful: the video is how
 it gets used. Then show the capability itself really working (its own command and output, its

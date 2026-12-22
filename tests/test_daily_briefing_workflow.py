@@ -532,7 +532,7 @@ def test_tool_versions_are_exact():
 
 
 def test_the_writer_can_search_github_for_uses_but_never_with_a_writing_token():
-    """The writer is told to search every repository, so its step needs read access."""
+    """The writer is told to search GitHub for uses, so its step needs read access."""
     env = JOBS["generate"]["steps"][
         [s.get("id") for s in JOBS["generate"]["steps"]].index("draft")
     ]["env"]
