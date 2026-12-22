@@ -531,6 +531,20 @@ def test_tool_versions_are_exact():
     assert "pip install" not in json.dumps([JOBS, action])
 
 
+def test_the_writer_can_search_github_for_uses_but_never_with_a_writing_token():
+    """The writer is told to search every repository, so its step needs read access."""
+    env = JOBS["generate"]["steps"][
+        [s.get("id") for s in JOBS["generate"]["steps"]].index("draft")
+    ]["env"]
+    assert env["GH_TOKEN"] == "${{ secrets.REPOS_READ_TOKEN }}"
+    assert "PR_COMMENT_TOKEN" not in json.dumps(env)
+    prompt = (ROOT / "src/issueclaw/prompts/daily-learning-briefing.md").read_text(
+        encoding="utf-8"
+    )
+    assert "gh search prs --owner" in prompt
+    assert "call Slack/GitHub" not in prompt
+
+
 def test_no_job_uses_the_removed_advisor():
     assert "advisor" not in json.dumps(JOBS).lower()
 
