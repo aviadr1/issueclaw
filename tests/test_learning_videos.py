@@ -226,7 +226,8 @@ def test_the_title_prefix_reaches_the_writer_and_the_video_step(tmp_path, monkey
     )
     loaded = daily.load_config(config) | {"delivery_format": "canvas"}
     daily.write_json(tmp_path / "briefing-config.json", loaded)
-    daily.write_json(tmp_path / "delivery.json", {})
+    delivery = {"files": ["01-toplevel.md"], "cutoff": "2026-01-15T08:00:00+00:00"}
+    daily.write_json(tmp_path / "delivery.json", delivery)
     daily.configure_delivery(tmp_path, loaded)
     window = json.loads((tmp_path / "window.json").read_text())
     assert window["video_title_prefix"] == "New capability:"
