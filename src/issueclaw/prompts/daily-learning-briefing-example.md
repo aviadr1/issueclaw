@@ -99,7 +99,7 @@ Start with the shared filter, then the regression test, then the detail-view per
 
 ## Learning
 
-### New capability: replay a real disconnect in your own tests
+### Capability: replay a real disconnect in your own tests
 
 **For you — Use it now:** tell your coding agent, "Use common's reconnect harness to test this screen after a dropped connection." It ships in common 1.8; import `reconnectHarness` from the test package.
 

@@ -3,7 +3,7 @@ import copy
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -360,6 +360,8 @@ class World:
         self.tmp, self.monkeypatch = tmp_path, monkeypatch
         self.now = datetime(2026, 12, 22, 6, 30, tzinfo=timezone.utc)
         self.state: dict | None = None
+        # what other briefings' state branches hold
+        self.others: dict[str, dict] = {}
         self.sha = 0
         self.artifacts: dict[str, Path] = {}
         self.messages: list[dict] = []
@@ -368,6 +370,7 @@ class World:
         self.fail: dict = {}
         self.lose: dict = {}
         self.files_appear = False
+        self.lesson: dict = {}
         self.prepared = 0
         self.config = tmp_path / "config.json"
         self.config.write_text(json.dumps(CONFIG))
@@ -396,6 +399,11 @@ class World:
             self.sha += 1
             self.trouble(self.lose, "PUT")
             return {"content": {"sha": str(self.sha)}}
+        branch = endpoint.rpartition("?ref=")[2]
+        if branch in self.others:
+            self.trouble(self.fail, branch)
+            other = base64.b64encode(json.dumps(self.others[branch]).encode())
+            return {"sha": "9", "content": other.decode()}
         if self.state is None:
             return None
         content = base64.b64encode((json.dumps(self.state, indent=2) + "\n").encode())
@@ -557,6 +565,7 @@ class World:
                 "title": "Replay safely",
                 "rule": "Deduplicate events.",
                 "video": True,
+                **self.lesson,
             }
             daily.write_json(self.out / "learnings.json", [lesson])
         assert self.command("validate")[0] == 0
@@ -644,6 +653,62 @@ def test_everything_working_is_not_degraded_and_links_the_canvas(world):
     assert world.command("prepare")[0] == 0
     assert world.command("publish") == (0, {"delivered": "true", "degraded": ""})
     assert len(world.messages) == 2
+
+
+def shared_memory(world):
+    """Two teams that list each other, and three things worth a video."""
+    config = {
+        **CONFIG,
+        "learning_videos": {
+            "capabilities": [
+                {"name": name, "kind": "library", "look": "its README"}
+                for name in ("Due", "Runner", "Fan out")
+            ],
+            "share_memory_with": [
+                {"state_branch": "own", "channel": CONFIG["channel"]},
+                {"state_branch": "other-team", "channel": "C0OTHER"},
+            ],
+        },
+    }
+    world.config.write_text(json.dumps(config))
+    row = {"date": "2026-12-01", "name": "fan-out", "video": "https://y"}
+    world.others["other-team"] = {"capability_videos": [row]}
+    return row
+
+
+def test_a_capability_gets_one_video_across_days_and_teams(world):
+    theirs = shared_memory(world)
+    world.files_appear, world.lesson = True, {"capability": "due"}
+    assert world.run("222") == (0, {"delivered": "true", "degraded": ""})
+    window = json.loads((world.out / "window.json").read_text())
+    assert window["capability_videos"] == [theirs]
+    listed = [row["name"] for row in window["capabilities_without_video"]]
+    assert listed == ["Due", "Runner"]
+    assert world.state is not None
+    (ours,) = world.state["capability_videos"]
+    assert (ours["name"], ours["date"]) == ("due", TODAY[:10])
+    assert ours["video"] == "https://team.slack.com/docs/FV1"
+
+    world.now += timedelta(days=1)
+    world.lesson = {}
+    assert world.run("333")[0] == 0
+    window = json.loads((world.out / "window.json").read_text())
+    assert [row["name"] for row in window["capability_videos"]] == ["fan-out", "due"]
+    assert [r["name"] for r in window["capabilities_without_video"]] == ["Runner"]
+    assert world.state["capability_videos"] == [ours]
+
+
+def test_an_unreadable_neighbour_memory_never_stops_the_briefing(world, capsys):
+    shared_memory(world)
+
+    def unavailable():
+        raise RuntimeError("Checkpoint API failed")
+
+    world.fail["other-team"] = unavailable
+    assert world.run("222")[1]["delivered"] == "true"
+    window = json.loads((world.out / "window.json").read_text())
+    assert window["capability_videos"] == []
+    assert "video memory is unavailable" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

@@ -193,9 +193,9 @@ def test_every_lesson_the_briefing_teaches_is_a_topic_not_only_review_patterns(
 def test_only_lessons_with_the_callers_title_prefix_become_videos(tmp_path):
     """INVARIANT: with a title prefix, exactly the matching lessons are filmed."""
     plain = "### A new primitive for retries"
-    marked = "### New capability: retries for every client"
+    marked = "### Capability: retries for every client"
     briefing(tmp_path, report=REPORT.replace(plain, marked))
-    chosen = lessons.select_topics(tmp_path, 1, title_prefix="new capability:")
+    chosen = lessons.select_topics(tmp_path, 1, title_prefix="capability:")
     assert [t["heading"] for t in chosen] == [marked.removeprefix("### ")]
 
 
@@ -209,7 +209,7 @@ def test_no_lesson_with_the_prefix_means_no_video_and_an_unchanged_report(tmp_pa
         1,
         {},
         run=lambda *args: runs.append(args),
-        title_prefix="New capability:",
+        title_prefix="Capability:",
     )
     assert result == [] and runs == []
     assert (tmp_path / "report.md").read_text() == REPORT
@@ -223,7 +223,7 @@ def test_the_title_prefix_reaches_the_writer_and_the_video_step(tmp_path, monkey
             {
                 "repos": ["org/repo"],
                 "channel": "C123",
-                "learning_videos": {"title_prefix": "New capability:"},
+                "learning_videos": {"title_prefix": "Capability:"},
             }
         )
     )
@@ -233,14 +233,14 @@ def test_the_title_prefix_reaches_the_writer_and_the_video_step(tmp_path, monkey
     daily.write_json(tmp_path / "delivery.json", delivery)
     daily.configure_delivery(tmp_path, loaded)
     window = json.loads((tmp_path / "window.json").read_text())
-    assert window["video_title_prefix"] == "New capability:"
+    assert window["video_title_prefix"] == "Capability:"
     seen = {}
     monkeypatch.setattr(lessons, "learn", lambda *args, **options: seen.update(options))
     command = ["daily_briefing", "learn", "--config", str(config)]
     command += ["--out", str(tmp_path), "--prompt", str(prompt)]
     monkeypatch.setattr(sys, "argv", [*command, "--videos-dir", str(tmp_path)])
     daily.main()
-    assert seen["title_prefix"] == "New capability:"
+    assert seen["title_prefix"] == "Capability:"
 
 
 def test_a_learning_section_without_subsections_is_one_topic(tmp_path):
@@ -344,6 +344,68 @@ def test_taught_lessons_are_remembered_with_the_completed_cutoff():
         [("01.md", "TLDR")], state, "c", Slack(), lambda s: None, taught=taught
     )
     assert state["taught_lessons"] == taught and state["last_cutoff"] == "c"
+
+
+VIDEO = "https://team.slack.com/files/V1"
+
+
+def capability_row(name, date="2026-10-01", video=VIDEO):
+    return {"date": date, "name": name, "video": video}
+
+
+def test_a_capability_is_remembered_for_good_once_its_video_can_be_watched():
+    known = [capability_row(f"Tool {i}") for i in range(200)]
+    found = [
+        {"n": 1, "capability": "CI-esta"},
+        {"n": 2, "capability": "Never uploaded"},
+        {"n": 3, "title": "A review walkthrough"},
+    ]
+    remembered = lessons.remember_capabilities(
+        known, found, {"1": VIDEO, "3": VIDEO}, "2026-10-05"
+    )
+    assert remembered == [*known, capability_row("CI-esta", "2026-10-05")]
+    assert lessons.remember_capabilities(None, [], {}, "2026-10-05") == []
+
+
+def test_a_capability_counts_once_however_teams_spell_it():
+    ours, theirs = (
+        [capability_row("Fan out", "2026-10-02")],
+        [capability_row("fan-out", "2026-10-01"), capability_row("due")],
+    )
+    merged = lessons.merge_capability_videos(ours, theirs)
+    assert [row["name"] for row in merged] == ["fan-out", "due"]
+    listed = [{"name": "Fan Out"}, {"name": "Due"}, {"name": "Runner"}]
+    assert lessons.without_video(listed, merged) == [{"name": "Runner"}]
+
+
+@pytest.mark.parametrize(
+    "card, name",
+    [
+        ({"kind": "learning", "capability": {"name": " Fan out "}}, "Fan out"),
+        ({"kind": "learning", "capability": {"name": " "}}, None),
+        ({"kind": "learning", "capability": {"name": 7}}, None),
+        ({"kind": "learning"}, None),
+        ({"kind": "review", "capability": {"name": "x"}}, None),
+        (None, None),
+    ],
+)
+def test_a_lesson_carries_the_name_its_video_gives_the_capability(tmp_path, card, name):
+    prompt = briefing(tmp_path)
+    seen = {}
+
+    def run(prompt, directory, videos, env, instructions=""):
+        seen.update(json.loads((directory / "topic.json").read_text()))
+        agent()(prompt, directory, videos, env)
+        if card is not None:
+            (directory / "script.json").write_text(json.dumps({"card": card}))
+
+    window = json.loads((tmp_path / "window.json").read_text())
+    window["capability_videos"] = [capability_row("due")]
+    (tmp_path / "window.json").write_text(json.dumps(window))
+    (found,) = lessons.learn(tmp_path, prompt, tmp_path, 1, {}, run=run)
+    assert found.get("capability") == name
+    # the researcher can see what already has a video
+    assert seen["capability_videos"] == [capability_row("due")]
 
 
 def test_placeholders_become_embeds_or_disappear():

@@ -28,14 +28,19 @@ primary PR author accurately without inventing attribution to every code line.
 Check numbers against their sources and setting. Do not turn proposed/local
 benefits into shipped/production results. Distinguish fact, concern and unknown.
 
-When the draft teaches a reusable capability (a skill, library, API, service or
-shared check), the viewer must finish able to name it, say what it is and ask for it.
+When the draft teaches a reusable capability (a skill, library, API, service, shared
+infrastructure or shared check, new or long in use), the viewer must finish able to name it, say what it is and ask for it.
 
 "capability" in script.json carries that. The video kit turns it into the opening, "How to
 use it" and the end card, the same way in every video, so fill in every field: its name as
 people say it (not a description of the change), what it is, the plain sentence to give an
 AI coding agent (no flags; the agent looks those up), what you get, where to get it, and
 when to use it and when not to.
+
+topic.json lists `capability_videos`, the capabilities that already have a video. If the draft's
+is one of them under any name, write video-error.txt saying which, and make no script.json.
+Do not call a capability new unless it was released in the last few weeks; say since when we
+have had an older one if that helps.
 
 Tell the biggest real use, not the easiest to source. List the uses you found in research.md,
 across repositories and days, and pick the one a colleague would retell. Lead with
@@ -123,7 +128,7 @@ most 12 words and the sub line at most 14.
 The whole thank-you should fit in 16 words; use "proposing ..." where appropriate.
 
 Give a Haiku cold reader ONLY the captions. Ask it to explain the system, change
-and takeaway back. For a capability also ask: what is the new thing called, what is it, and
+and takeaway back. For a capability also ask: what is the thing called, what is it, and
 what would you tell your AI coder? Include the opening and closing captions the kit makes
 from "capability". If it describes a bug fix instead, rewrite the script. Then do one factual/narrative preflight yourself, as a skeptical
 reviewer: open the pinned source behind every caption and number again, look for a

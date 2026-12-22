@@ -434,6 +434,7 @@ def publish(
     canvas_invitation=None,
     taught=None,
     reviewed=None,
+    capability_videos=None,
 ):
     """Post the briefing and finish its day; return what failed after delivery.
 
@@ -474,6 +475,8 @@ def publish(
         state["taught_lessons"] = taught
     if reviewed is not None:
         state["reviewed_prs"] = reviewed
+    if capability_videos is not None:
+        state["capability_videos"] = capability_videos
     degraded = []
     best_effort("checkpoint", degraded, lambda: save(state))
     for name, text in replies:
@@ -726,7 +729,26 @@ def resume_draft(config, out, pending):
         shutil.copytree(draft, out, dirs_exist_ok=True)
 
 
-def prepare(config, mirror, out, state, now, cutoff=None, *, save):
+def shared_capability_videos(config, state, store):
+    """Capabilities with a video, from this briefing and those it shares memory with.
+
+    Another team's memory is read, never written. If it can't be read, the briefing
+    goes on: a repeated video is better than no briefing."""
+    known = [state.get("capability_videos", [])]
+    for other in config.get("learning_videos", {}).get("share_memory_with", []):
+        if other["channel"] == config["channel"]:
+            continue
+        reader = StateStore(store.repo, other["state_branch"], other["channel"])
+        try:
+            known.append(reader.read().get("capability_videos", []))
+        except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            warn(f"Another briefing's video memory is unavailable: {describe(error)}")
+    return lessons.merge_capability_videos(*known)
+
+
+def prepare(
+    config, mirror, out, state, now, cutoff=None, *, save, capability_videos=()
+):
     out.mkdir(parents=True, exist_ok=True)
     if pending := state.get("pending"):
         zone = ZoneInfo(config["timezone"])
@@ -911,6 +933,12 @@ def prepare(config, mirror, out, state, now, cutoff=None, *, save):
             # lessons already taught, so the briefing picks something new
             "previous_lessons": state.get("taught_lessons", []),
             "previous_reviews": state.get("reviewed_prs", []),
+            # kept for good: each capability gets one video, whatever its age
+            "capability_videos": list(capability_videos),
+            "capabilities_without_video": lessons.without_video(
+                config.get("learning_videos", {}).get("capabilities", []),
+                capability_videos,
+            ),
         },
     )
     write_json(out / "inventory.json", inventory)
@@ -1832,6 +1860,9 @@ def run():
             datetime.now(timezone.utc),
             args.cutoff,
             save=store.save,
+            capability_videos=(
+                [] if args.isolated else shared_capability_videos(config, state, store)
+            ),
         )
         return
     if args.command == "publish":
@@ -1924,6 +1955,9 @@ def publish_command(args, parser, config, state, store):
             ]
         )[-60:],
         taught=lessons.remember(state.get("taught_lessons"), taught, cutoff[:10]),
+        capability_videos=lessons.remember_capabilities(
+            state.get("capability_videos"), taught, permalinks, cutoff[:10]
+        ),
     )
     # Written now, so a cancelled or crashed optional step cannot deny the delivery.
     write_output(delivered="true")
