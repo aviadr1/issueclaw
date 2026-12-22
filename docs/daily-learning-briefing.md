@@ -490,6 +490,11 @@ evidence reads 30 days of it with `git log`.
 
 Optional caller settings under `learning_videos`:
 
+- `title_prefix` (default empty) films only lessons whose heading starts with that
+  text, for example `"New capability:"`. The briefing writer sees it as
+  `window.video_title_prefix` and uses it only for a reusable capability with a real,
+  sourced use by the team. Other lessons stay text. A day with no match has no
+  lesson video; an open-PR review walkthrough is unaffected.
 - `playback_speed: 1` keeps animation, transitions and audio at their native speed.
   Add stable caption holds in the composition, then regenerate soundtrack cues
   without changing musical tempo. Do not stretch the finished video or audio.

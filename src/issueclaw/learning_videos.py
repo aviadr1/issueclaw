@@ -65,9 +65,10 @@ def is_learning_heading(text):
     return text == "learning" or text.startswith("what to fix once")
 
 
-def select_topics(out, limit, review=False):
+def select_topics(out, limit, review=False, title_prefix=""):
     """The lessons the briefing wrote, in its order: each subsection of its
-    Learning section, or the section itself when it has none."""
+    Learning section, or the section itself when it has none. With a
+    title_prefix, only lessons whose title starts with it; the rest stay text."""
     path = out / "report.md"
     if not path.exists():
         return []
@@ -81,6 +82,7 @@ def select_topics(out, limit, review=False):
         topics = [
             {"heading": s[3], "text": "\n".join(lines[s[0] : s[1]]).strip()}
             for s in (children or [group])
+            if s[3].casefold().startswith(title_prefix.casefold())
         ][:limit]
     if review:
         choice = json.loads((out / "review-selection.json").read_text())
@@ -359,6 +361,7 @@ def learn(
     run=run_agent,
     *,
     review=False,
+    title_prefix="",
     playback_speed=1,
     quality_checks=False,
     workers=1,
@@ -370,7 +373,8 @@ def learn(
     manifest = out / "learnings.json"
     if manifest.exists():
         return json.loads(manifest.read_text())
-    topics = list(enumerate(select_topics(out, limit, review=review), 1))
+    chosen = select_topics(out, limit, review=review, title_prefix=title_prefix)
+    topics = list(enumerate(chosen, 1))
     if not isinstance(workers, int) or workers < 1:
         raise ValueError("learning video workers must be a positive integer")
     lessons = []

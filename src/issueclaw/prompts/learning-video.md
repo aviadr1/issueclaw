@@ -51,6 +51,8 @@ repair the affected chapter. Keep the context focused on evidence and the video.
    and its edge case. Keep the diagram within the existing object/action vocabulary.
    A morph moves the same IDs; a rescale changes actual geometry, not just labels.
    Never build a many-point simulation or decorative cast.
+   For a capability lesson, show the real objects from research.md: the actual diff
+   lines, commands, PR numbers, repositories and results. Do not swap in invented ones.
    Build EVERY stack with stackInPanel, including the shared cast: collect all
    planned token visitors and label/tag changes before sizing it. The first-chapter
    check must include the longest planned labels/tags, even when they appear later.

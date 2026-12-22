@@ -25,6 +25,20 @@ primary PR author accurately without inventing attribution to every code line.
 Check numbers against their sources and setting. Do not turn proposed/local
 benefits into shipped/production results. Distinguish fact, concern and unknown.
 
+When the draft teaches a reusable capability (a skill, library, API, service or
+shared check), the viewer must finish able to use it. Order the chapters:
+1. TLDR: the sentence to say or the step to take, and what they get for it.
+2. The problem: a real one this team had, shown with its real objects (the actual
+   change, command, repositories, numbers). Never a made-up scenario. If the draft
+   names no real use, find one in merged PRs, shared links or CI runs. If there is
+   none, write video-error.txt instead of inventing one.
+3. The solution: what the capability did on that same problem, step by step,
+   including anything it caught or got wrong, and the measured result.
+4. How to use it: how to get it and the exact words to tell an AI coding agent.
+5. When to use it, and when not to.
+Say which results were measured, which are estimates, and do not credit the
+capability with work done before or without it. Aim for 60-75 seconds.
+
 Keep ONE compact research.md: questions with evidence-backed answers, pinned
 file/line links, source excerpts, alternatives/counterexamples, explicit unknowns,
 and your preflight findings/resolutions. Do not repeat it in questions.md,

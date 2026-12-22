@@ -984,6 +984,9 @@ def configure_delivery(out, config):
         return
     info["delivery_format"] = "canvas"
     info["review_video"] = config.get("learning_videos", {}).get("review", False)
+    info["video_title_prefix"] = config.get("learning_videos", {}).get(
+        "title_prefix", ""
+    )
     if config.get("slack_summary_format") in {"titles", "actions"}:
         info["slack_summary_format"] = config["slack_summary_format"]
     if config.get("canvas_inventory") in {"merged", "none"}:
@@ -1746,6 +1749,7 @@ def run():
             options.get("instructions", "")
             + f"\nFinal playback speed: {options.get('playback_speed', 1)}.",
             review=options.get("review", False),
+            title_prefix=options.get("title_prefix", ""),
             playback_speed=options.get("playback_speed", 1),
             quality_checks=options.get("quality_checks", False),
             workers=options.get("workers", 2),

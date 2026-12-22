@@ -1115,7 +1115,7 @@ def test_action_summary_keeps_full_canvas_and_researched_learning_separate(tmp_p
     lesson_dir = tmp_path / "learnings/1"
     lesson_dir.mkdir(parents=True)
     title = "Merged learning: Replay events safely"
-    body = "**For you — Apply a technique:** deduplicate another consumer's events."
+    body = "**For you — Use it now:** ask your agent to use the reconnect harness."
     (lesson_dir / "learning.md").write_text(f"# {title}\n\n{body}", encoding="utf-8")
     daily.write_json(
         tmp_path / "learnings.json",
@@ -1295,7 +1295,8 @@ def test_worked_example_is_publishable_without_copying_it_into_a_live_report():
     assert report_match is not None
     report = report_match[1]
     daily.slack_canvas.validate_content(report)
-    assert "**For you — Apply a technique:**" in report
+    assert "### New capability:" in report and "**For you — Use it now:**" in report
+    assert "Apply a technique" not in report
     assert "This is a fictional example" in example
 
 
