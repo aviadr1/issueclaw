@@ -50,14 +50,19 @@ Write script.json with this shape (valid JSON, no placeholders):
 "url":"primary PR URL", "shortUrl":"repo · PR #number", "note":"review source"}},
 "card":{{"kind":"learning or review", "author":"verified GitHub login",
 "pr":"primary PR URL", "contribution":"short evidence-backed thanks phrase"}},
-"chapters":[{{"id":"setup", "question":"the viewer's question",
+"chapters":[{{"id":"setup", "title":"the chapter's point, at most seven words",
+"question":"the viewer's question",
 "shows":"one concrete picture that will answer it", "sources":["pinned URL"],
 "footnote":"qualifiers or illustration label when needed",
 "beats":[{{"id":"unique-beat-id", "say":"One complete plain-language caption."}}]}}],
 "end":{{"headline":"specific actionable rule or review focus",
 "sub":"its condition or limit", "sources":["source URL"]}}}}
 
-Captions are the narration: within two beats a newcomer knows the system and
+A narrator reads every caption aloud, so write them to be heard: short sentences a
+colleague would say, and numbers as you would say them. When a name or command would be
+mispronounced, add "speak" to that beat with the same sentence spelled for the voice.
+The title is the heading above the picture; state the point, not "The problem".
+Within two beats a newcomer knows the system and
 why they care. One idea and usually 10-18 words per caption, plain words before
 internal names; no unexplained acronyms, semicolons, parentheses or arrow prose.
 A learning generally needs 8-14 beats in 4-6 chapters, about 1-2 minutes; a review

@@ -87,6 +87,9 @@ on:
       VIDEOS_READ_TOKEN:
         description: 'Read access to the video kit when REPOS_READ_TOKEN lacks it'
         required: false
+      GEMINI_API_KEY:
+        description: "Text-to-speech for the videos' narrator; without it they have captions only"
+        required: false
 
 permissions:
   contents: write
@@ -341,6 +344,7 @@ jobs:
           CC_LANGSMITH_PROJECT: ${{ inputs.langsmith-project }}
           LANGSMITH_WORKSPACE_ID: ${{ inputs.langsmith-workspace-id }}
           LEARNING_TRACE_PLUGIN: ${{ github.workspace }}/.briefing-tracing
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           BRIEFING_ARTIFACT_MODULE: ${{ github.workspace }}/.briefing-tools/tools/briefing-progress
           LEARNING_VIDEO_WEBM: '0'
           LEARNING_REQUIRE_CARD: '1'
