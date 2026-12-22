@@ -207,9 +207,29 @@ comments or commits it rests on. A separate agent later deepens each subsection
 into a short lesson and video and replaces it in place, so keep each one
 self-contained and well sourced. Do not use the phrase "What to fix once".
 
-Look first for a NEW REUSABLE CAPABILITY: something a teammate can pick up now and
-tell their AI coding agent to use, such as a skill or plugin, a shared library or
-CLI, an API, a service, a runner, a shared review or CI check, or an integration.
+Look first for a REUSABLE CAPABILITY: ANYTHING that is useful to know exists, because a
+teammate can then point their AI coding agent to it. Ask: "if a colleague knew about this,
+would they tell their agent to use it instead of building it, doing it by hand or going
+without?" If yes, it is a capability, whatever form it takes. Skills and plugins are only
+one form. Infrastructure, services, alerting, workflow engines, libraries, CLIs, APIs and
+webhooks, integrations, agents, checks, shared components, helpers and hooks, test
+harnesses and fixtures, generators, datasets, dashboards, preview environments and forms
+not named here count just as much.
+
+It does NOT have to be new or come from this window. A capability the team has used for
+months is a good choice when it never had a video, because most colleagues have not met it.
+- window.json `capability_videos` lists every capability that already has a video, for all
+  teams. Never choose one of them again, under this or another name.
+- window.json `capability_examples` are EXAMPLES TO GENERALIZE FROM, with where to look. They
+  show the kind of thing we mean. They are NOT a menu, a queue or a complete list: never
+  choose one just because it is there, and never reject something because it is not.
+- Every day, search for others yourself: merged PRs in the window, the organization's own
+  repositories, internal dependencies and shared packages of the configured repos, their
+  docs, guides, scripts, workflows and agent instructions. Ask what each one lets a
+  teammate do that most of them don't know about.
+- For an older one, search as far back as needed with read-only gh for its docs, its current
+  version and its biggest real uses. Say plainly that it already exists; never call it new.
+- `previous_lessons` does not rule out a capability that was only mentioned in text.
 It passes only if all of these hold, each with a source:
 - a teammate can use it today, and you can name how to get it (version, install or
   adoption step, access) and the exact sentence to type to their agent;
@@ -224,8 +244,10 @@ It passes only if all of these hold, each with a source:
 - it is impressive. State its best sourced result in one line: a big saving in time or
   cost, a job nobody could do before, a risk removed, or something hard made easy. If a
   colleague would shrug, it does not qualify.
-When several qualify, choose the one with the biggest result for the most engineers, and
-tell its biggest real use rather than one small slice. Record the proof you found:
+Compare at least four of different forms, at least two of which are NOT in
+`capability_examples`. Choose the one with the biggest result for the most engineers in this audience; between equals prefer
+the one from the window, then a kind that has had fewer videos. Name the runners-up in
+selection-audit.json, with where you searched for ones that no example mentions. Tell its biggest real use rather than one small slice. Record the proof you found:
 screenshots, metrics, impact, cost, speed, security or ease of use.
 Look for releases and docs of the team's own tools, PRs that adopt or mention a
 tool, and several PRs that link the same page. When window.video_title_prefix is
@@ -266,11 +288,11 @@ candidate whose value only makes sense after reading the PR or knowing private
 vocabulary. Preserve this context and problem statement in the lesson draft so the
 video author can teach a standalone story rather than animate unexplained internals.
 
-A qualifying new capability always ranks first. Rank the other candidates by a
+A qualifying capability always ranks first. Rank the other candidates by a
 concrete second use for the team, the importance of the
 invariant or mental model, and how many kinds of work benefit; then by the insight
 in the mechanism. Measurements substantiate performance claims; they are NOT a
-prerequisite for teaching correctness, architecture or a new capability. A domain
+prerequisite for teaching correctness, architecture or a capability. A domain
 example is not automatically a domain-limited lesson: lift the reusable principle
 out of the example and assess that principle. Never reject a strong candidate
 because it has "no numbers", because its numbers are hard to explain, or because

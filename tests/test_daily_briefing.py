@@ -1295,7 +1295,7 @@ def test_worked_example_is_publishable_without_copying_it_into_a_live_report():
     assert report_match is not None
     report = report_match[1]
     daily.slack_canvas.validate_content(report)
-    assert "### New capability:" in report and "**For you — Use it now:**" in report
+    assert "### Capability:" in report and "**For you — Use it now:**" in report
     assert "Apply a technique" not in report
     assert "This is a fictional example" in example
 

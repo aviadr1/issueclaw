@@ -361,6 +361,9 @@ how to rank candidates; this list came from sampling 65 merged PRs over 40 days.
 Published lessons are remembered on the state branch (`taught_lessons`, the
 last 60) and passed to the next briefing as `window.json` `previous_lessons`, so
 it doesn't teach the same lesson twice.
+Capabilities with an uploaded video are remembered separately and for good
+(`capability_videos`: name, date and video link), so each gets one video. One whose video
+failed stays available.
 
 After the briefing is drafted, the `learn` command gives each of those lessons (up
 to the limit) to a separate agent: Claude Sonnet 5.6 (`claude-sonnet-5-6`) at high
@@ -494,10 +497,19 @@ evidence reads 30 days of it with `git log`.
 Optional caller settings under `learning_videos`:
 
 - `title_prefix` (default empty) films only lessons whose heading starts with that
-  text, for example `"New capability:"`. The briefing writer sees it as
+  text, for example `"Capability:"`. The briefing writer sees it as
   `window.video_title_prefix` and uses it only for a reusable capability with a real,
   sourced use by the team. Other lessons stay text. A day with no match has no
   lesson video; an open-PR review walkthrough is unaffected.
+- `capability_examples` (default empty) shows the writer what your team means by a reusable
+  capability, as `{"name", "kind", "look"}` rows, where `look` says where their docs and
+  uses are. They are examples to generalize from, not a menu: the writer must also search
+  for others every day, and compare at least two that are not listed. Rows that already
+  have a video are left out of `window.capability_examples`.
+- `share_memory_with` (default empty) lists other briefings as `{"state_branch", "channel"}`
+  rows. A capability any of them has a video about is not chosen again. Their state is
+  only read. Listing the briefing itself is harmless, so the list can live in the shared
+  defaults. Two briefings that run at the same moment can still choose the same one.
 - `playback_speed: 1` keeps animation, transitions and audio at their native speed.
   Add stable caption holds in the composition, then regenerate soundtrack cues
   without changing musical tempo. Do not stretch the finished video or audio.

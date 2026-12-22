@@ -127,6 +127,24 @@ def select_topics(out, limit, review=False, title_prefix=""):
     return topics
 
 
+def _known_as(name):
+    return re.sub(r"[^a-z0-9]", "", name.casefold())
+
+
+def merge_capability_videos(*known):
+    """One row per capability that already has a video, oldest first."""
+    rows = {}
+    for row in sorted((r for rows in known for r in rows), key=lambda r: r["date"]):
+        rows.setdefault(_known_as(row["name"]), row)
+    return list(rows.values())
+
+
+def without_video(capabilities, videos):
+    """The caller's listed capabilities that no video has explained yet."""
+    done = {_known_as(row["name"]) for row in videos}
+    return [row for row in capabilities if _known_as(row["name"]) not in done]
+
+
 def write_inputs(out, directory, topic):
     """The agent's inputs: the briefing's draft and the review comments it cites."""
     evidence = json.loads((out / "review-learning-evidence.json").read_text())
@@ -141,6 +159,7 @@ def write_inputs(out, directory, topic):
             "audience": info.get(
                 "audience", "Engineers working on the configured repositories"
             ),
+            "capability_videos": info.get("capability_videos", []),
         },
     )
     (directory / "draft.md").write_text(topic["text"] + "\n", encoding="utf-8")
@@ -293,6 +312,16 @@ def run_agent(prompt, directory, videos, env, instructions=""):
                         / "learning-final-review.md",
                     )
                 )
+
+
+def capability_name(directory):
+    """What the video calls the capability it teaches, or None."""
+    try:
+        card = json.loads((directory / "script.json").read_text())["card"]
+        name = card["capability"]["name"] if card["kind"] == "learning" else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return name.strip() or None if isinstance(name, str) else None
 
 
 def read_lesson(directory):
@@ -516,6 +545,8 @@ def _learn_topic(
         directory / "outcome.json",
         {"status": "video" if lesson["video"] else "text_only"},
     )
+    if name := capability_name(directory):
+        lesson["capability"] = name
     lesson["n"] = n
     lesson["dir"] = f"learnings/{n}"
     lesson["replaces"] = topic["heading"]
@@ -599,3 +630,19 @@ def remember(taught, lessons, date):
             }
         )
     return taught[-TAUGHT_KEPT:]
+
+
+def remember_capabilities(known, lessons, permalinks, date):
+    """The capabilities colleagues can watch a video about, kept for good.
+
+    A capability whose video failed or was never uploaded stays available."""
+    made = [
+        {
+            "date": date,
+            "name": lesson["capability"],
+            "video": permalinks[str(lesson["n"])],
+        }
+        for lesson in lessons
+        if lesson.get("capability") and str(lesson["n"]) in permalinks
+    ]
+    return merge_capability_videos(known or [], made)
