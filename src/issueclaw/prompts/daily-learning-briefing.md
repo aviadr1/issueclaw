@@ -220,6 +220,13 @@ It passes only if all of these hold, each with a source:
   capability did, and what changed as a result, with measured numbers when they
   exist. NEVER invent or imagine an example. Describe the earliest state honestly if
   the only real use is the one that motivated building it.
+- other engineers can use it on different work. Name two to four other jobs it fits;
+- it is impressive. State its best sourced result in one line: a big saving in time or
+  cost, a job nobody could do before, a risk removed, or something hard made easy. If a
+  colleague would shrug, it does not qualify.
+When several qualify, choose the one with the biggest result for the most engineers, and
+tell its biggest real use rather than one small slice. Record the proof you found:
+screenshots, metrics, impact, cost, speed, security or ease of use.
 Look for releases and docs of the team's own tools, PRs that adopt or mention a
 tool, and several PRs that link the same page. When window.video_title_prefix is
 set, start this lesson's heading with exactly that text and put it first; only such
