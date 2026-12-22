@@ -26,16 +26,25 @@ Check numbers against their sources and setting. Do not turn proposed/local
 benefits into shipped/production results. Distinguish fact, concern and unknown.
 
 When the draft teaches a reusable capability (a skill, library, API, service or
-shared check), the viewer must finish able to use it. Order the chapters:
-1. TLDR: the sentence to say or the step to take, and what they get for it.
-2. The problem: a real one this team had, shown with its real objects (the actual
-   change, command, repositories, numbers). Never a made-up scenario. If the draft
-   names no real use, find one in merged PRs, shared links or CI runs. If there is
-   none, write video-error.txt instead of inventing one.
-3. The solution: what the capability did on that same problem, step by step,
-   including anything it caught or got wrong, and the measured result.
-4. How to use it: how to get it and the exact words to tell an AI coding agent.
-5. When to use it, and when not to.
+shared check), the viewer must finish able to name it, say what it is and ask for it.
+
+"capability" in script.json carries that. The video kit turns it into the opening, "How to
+use it" and the end card, the same way in every video, so fill in every field: its name as
+people say it (not a description of the change), what it is, the plain sentence to give an
+AI coding agent (no flags; the agent looks those up), what you get, where to get it, and
+when to use it and when not to.
+
+You write only the two or three chapters between:
+1. The job: a real one this team had, shown with its real objects (the actual change,
+   command, repositories, numbers). Never a made-up scenario. Two captions, only as deep as
+   needed to see why anyone would want the capability. If the draft names no real use, find
+   one in merged PRs, shared links or CI runs. If there is none, write video-error.txt
+   instead of inventing one.
+2. What the capability did on that same job, step by step, with its name as the subject of
+   the sentences, including anything it caught or got wrong, and the measured result.
+
+This is never a bug, its cause and its fix. Read the captions with the name removed: if the
+story still works, it is about a fix, so rewrite it around the capability.
 Say which results were measured, which are estimates, and do not credit the
 capability with work done before or without it. Aim for 60-75 seconds.
 
@@ -49,7 +58,12 @@ Write script.json with this shape (valid JSON, no placeholders):
 {{"slug":"lowercase-hyphenated", "product":{{"name":"short audience label",
 "url":"primary PR URL", "shortUrl":"repo · PR #number", "note":"review source"}},
 "card":{{"kind":"learning or review", "author":"verified GitHub login",
-"pr":"primary PR URL", "contribution":"short evidence-backed thanks phrase"}},
+"pr":"primary PR URL", "contribution":"short evidence-backed thanks phrase",
+"capability":{{"name":"what people call it", "speak":"only if the spelling misleads the voice",
+"is":"a command, skill, library or service that ...", "ask":"the sentence for an AI coder",
+"askSpeak":"only if needed", "tldr":"one caption: what you do and what you get",
+"gain":"the real result in a few words", "where":"plugin and version, or install command",
+"get":"the same as one spoken sentence", "when":"when to use it, and when not to"}}}},
 "chapters":[{{"id":"setup", "title":"the chapter's point, at most seven words",
 "question":"the viewer's question",
 "shows":"one concrete picture that will answer it", "sources":["pinned URL"],
@@ -65,7 +79,8 @@ The title is the heading above the picture; state the point, not "The problem".
 Within two beats a newcomer knows the system and
 why they care. One idea and usually 10-18 words per caption, plain words before
 internal names; no unexplained acronyms, semicolons, parentheses or arrow prose.
-A learning generally needs 8-14 beats in 4-6 chapters, about 1-2 minutes; a review
+A capability video needs 5-8 beats of its own in 2-3 chapters, about 60-75 seconds in
+all with the kit's opening and closing. Leave "capability" out of a review. A review
 may need 2-3 minutes to show purpose, mechanism, difficult edge case, evidence
 limits and review route. Don't shorten away the engineering insight. Remove
 repetition and peripheral facts before compressing necessary explanations.
@@ -73,11 +88,14 @@ Describe a feasible persistent diagram, not an elaborate new simulator. Quoted
 code and measured numbers must be backed by captured sources. Label schematic
 animations as illustrations. For review say "Review walkthrough" in the first
 caption and put the reviewed short SHA in a footnote. Never imply it shipped.
-The end headline must be at most 12 words, the sub line at most 14 words.
+For a capability, "end" holds only sources. For a review, the end headline must be at
+most 12 words and the sub line at most 14.
 The whole thank-you should fit in 16 words; use "proposing ..." where appropriate.
 
 Give a Haiku cold reader ONLY the captions. Ask it to explain the system, change
-and takeaway back. Then do one factual/narrative preflight yourself, as a skeptical
+and takeaway back. For a capability also ask: what is the new thing called, what is it, and
+what would you tell your AI coder? Include the opening and closing captions the kit makes
+from "capability". If it describes a bug fix instead, rewrite the script. Then do one factual/narrative preflight yourself, as a skeptical
 reviewer: open the pinned source behind every caption and number again, look for a
 claim it does not support, a missing qualifier or counterexample, and a step the cold
 reader misunderstood. Judge what the sources say, not what you remember. Resolve all

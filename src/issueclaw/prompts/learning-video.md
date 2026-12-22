@@ -29,7 +29,7 @@ this card at frame zero. Do not add a second opening card.
 
 In {videos_dir}, follow src/learnings/AGENT.md with your slug. You write the
 lesson as data in `lesson.ts`; the kit's engine does the timing, motion, layout
-checks, sound, storyboard and QA stills. Read src/learnings/limit-one/lesson.ts
+checks, sound, storyboard and QA stills. Read the worked example it names
 before you start. The handoff has already passed factual/narrative preflight.
 Your next full review is of the complete actual frames in step 3; do not
 add a speculative plan review before implementing it. Reopen factual questions
@@ -57,7 +57,9 @@ repair the affected chapter. Keep the context focused on evidence and the video.
    planned token visitors and label/tag changes before sizing it. The first-chapter
    check must include the longest planned labels/tags, even when they appear later.
    codeInPanel accepts [col, row, width] to calculate its own natural height.
-   Keep the card headline within 12 words and sub line within 14; preserve meaning.
+   For a capability, the kit draws the opening, "How to use it" and the end card from
+   card.capability: do not build your own. For a review, keep the card headline within 12
+   words and the sub line within 14; preserve meaning.
 
    Implement the first chapter, compile it with
    `node scripts/learning-check.mjs <slug> --through <first-chapter-id>` and inspect
