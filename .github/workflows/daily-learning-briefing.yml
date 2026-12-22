@@ -299,7 +299,7 @@ jobs:
             /tmp/daily-briefing/revision*
             /tmp/daily-briefing/runner-*.json
             /tmp/daily-briefing/text-traces/
-            !/tmp/daily-briefing/**/langsmith_queue/**
+            !/tmp/daily-briefing/**/langsmith_*/**
             !/tmp/daily-briefing/**/*.state.tmp
             !/tmp/daily-briefing/**/*.lock
             !/tmp/daily-briefing/**/*.lock.staging
@@ -382,21 +382,39 @@ jobs:
             test -s /tmp/daily-briefing/coverage.md
             cat /tmp/daily-briefing/messages/01-toplevel.md >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Preserve evidence, coverage and messages
+      - id: preserve
+        name: Preserve evidence, coverage and messages
         if: always()
+        # The next step tries again, so one vanished file cannot cost the report.
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: daily-learning-briefing
           # The tracing plugin removes spool files asynchronously during upload.
-          # Keep durable logs and receipts; exclude its live queue, half-written
-          # state and locks, which sit beside the state file.
+          # Keep durable logs and receipts; exclude its live folders,
+          # half-written state and locks, which sit beside the state file.
           path: |
             /tmp/daily-briefing/
-            !/tmp/daily-briefing/**/langsmith_queue/**
+            !/tmp/daily-briefing/**/langsmith_*/**
             !/tmp/daily-briefing/**/*.state.tmp
             !/tmp/daily-briefing/**/*.lock
             !/tmp/daily-briefing/**/*.lock.staging
           # Mostly video and images, which do not shrink further.
+          compression-level: 1
+          retention-days: 90
+          if-no-files-found: error
+      - name: Try again to preserve evidence, coverage and messages
+        if: ${{ always() && steps.preserve.outcome == 'failure' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: daily-learning-briefing
+          overwrite: true
+          path: |
+            /tmp/daily-briefing/
+            !/tmp/daily-briefing/**/langsmith_*/**
+            !/tmp/daily-briefing/**/*.state.tmp
+            !/tmp/daily-briefing/**/*.lock
+            !/tmp/daily-briefing/**/*.lock.staging
           compression-level: 1
           retention-days: 90
           if-no-files-found: error

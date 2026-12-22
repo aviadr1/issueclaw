@@ -37,9 +37,11 @@ title, audience and editorial settings from `window.json`; lesson research recei
 the same title and audience in `topic.json`.
 
 Evidence uploads preserve tracing logs and receipts but exclude everything the tracing
-plugin may still be deleting: `langsmith_queue` directories, half-written
-`*.state.tmp` files, and `*.lock` and `*.lock.staging` files beside the state file.
-Any of them can disappear while an artifact is being zipped, which fails the upload.
+plugin may still be deleting: its `langsmith_*` directories (`langsmith_queue` and
+`langsmith_turns` today), half-written `*.state.tmp` files, and `*.lock` and
+`*.lock.staging` files beside the state file. Any of them can disappear while an
+artifact is being zipped, which fails the upload. The final evidence upload is also
+tried a second time, because publication needs it.
 
 Keep one scheduled workflow caller per team, each using the same pinned reusable
 workflow and tooling revision. Give each team its own publication concurrency

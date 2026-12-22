@@ -394,6 +394,9 @@ def generate_steps(model):
     ]
 
 
+RETRY_UPLOAD = "Try again to preserve evidence, coverage and messages"
+
+
 def test_a_resumed_briefing_runs_only_what_republishing_needs():
     assert generate_steps("false") == [
         "actions/checkout",
@@ -405,7 +408,9 @@ def test_a_resumed_briefing_runs_only_what_republishing_needs():
         "Validate message and inventory coverage",
         "Preserve evidence, coverage and messages",
     ]
-    assert len(generate_steps("true")) == len(JOBS["generate"]["steps"])
+    # A full run does every step but the second upload, which needs a failed first one.
+    assert len(generate_steps("true")) == len(JOBS["generate"]["steps"]) - 1
+    assert RETRY_UPLOAD not in generate_steps("true")
 
 
 @needs_bash
@@ -454,6 +459,8 @@ def test_incomplete_pr_comments_are_reported_as_a_warning():
 VANISHING = [
     "text-traces/langsmith_queue/s1/0001.queue.json",
     "text-traces/langsmith_queue/s1.flush.lock",
+    "text-traces/langsmith_turns/s1/0001.turn.jsonl",
+    "learnings/1/langsmith_turns/s1/0001.turn.jsonl",
     "text-traces/generation.tracing-state.json.0f.state.tmp",
     "text-traces/generation.tracing-state.json.lock",
     "learnings/1/agent.tracing-state.json.lock.0f.lock.staging",
@@ -462,6 +469,8 @@ KEPT = [
     "text-traces/generation.trace.json",
     "text-traces/generation.tracing.log",
     "text-traces/generation.tracing-state.json",
+    "text-traces/langsmith-traces.json",
+    "learnings/1/video.mp4",
 ]
 
 
@@ -487,6 +496,21 @@ def test_uploads_during_tracing_skip_every_file_that_can_vanish(name):
 
     assert all(skipped(path) for path in VANISHING)
     assert not any(skipped(path) for path in KEPT)
+
+
+def test_the_evidence_upload_gets_a_second_try_and_only_that_one_can_fail_the_job():
+    """Publication needs this artifact, so a single failed upload must not lose it."""
+    first = step("generate", "Preserve evidence, coverage and messages")
+    retry = step("generate", RETRY_UPLOAD)
+    assert first["continue-on-error"] is True
+    assert "continue-on-error" not in retry
+    for outcome in ("success", "failure"):
+        context = {"steps": {"preserve": {"outcome": outcome}}}
+        for succeeded in (True, False):
+            assert condition(retry, context, succeeded=succeeded) == (
+                outcome == "failure"
+            )
+    assert retry["with"] == {**first["with"], "overwrite": True}
 
 
 def test_only_generation_uploads_while_tracing_can_be_running():
