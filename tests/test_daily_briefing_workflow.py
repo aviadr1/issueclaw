@@ -513,3 +513,20 @@ def test_no_job_uses_the_removed_advisor():
 
 def test_the_preflight_asks_the_cheapest_model():
     assert "haiku" in briefing_preflight.MODEL
+
+
+def test_the_narrator_key_is_optional_and_reaches_only_the_video_step():
+    """
+    INVARIANT: a caller without a speech key still gets briefings, and the key is
+    never exposed to the steps that write, publish or comment.
+    """
+    secret = WORKFLOW[True]["workflow_call"]["secrets"]["GEMINI_API_KEY"]
+    assert secret["required"] is False
+    users = [
+        step.get("name")
+        for job in JOBS.values()
+        for step in job.get("steps", [])
+        if "GEMINI_API_KEY" in str(step)
+    ]
+    assert users == ["Research and render the lesson plus PR review walkthrough"]
+    assert all("GEMINI" not in str(job.get("env")) for job in JOBS.values())

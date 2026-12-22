@@ -18,15 +18,30 @@ class EvidenceRequestError(RuntimeError):
     """A source could not be read completely; publication must remain blocked."""
 
 
+# GitHub refuses reads once an account has used its hourly allowance, which everything
+# signed in as that account shares. It keeps more than one counter per account and
+# answers from any of them, so asking again often works at once. Otherwise the
+# allowance returns within the hour.
+REFUSED_QUICK_TRIES = 5
+REFUSED_QUICK_DELAY = 3
+REFUSED_SLOW_DELAY = 120
+REFUSED_LIMIT = 65 * 60
+
+
 def gh_json(*args):
     """Retry transient read failures, never accepting partial JSON as evidence.
+
+    A used-up hourly allowance is waited out: a late report beats no report.
 
     This helper is only for read-only evidence queries, not GitHub mutations.
     """
     attempt = 0
+    refusals = 0
+    refused_for = 0.0
     while True:
         attempt += 1
         rate_limited = False
+        refused = False
         try:
             result = subprocess.run(
                 ["gh", *args], capture_output=True, text=True, check=True, timeout=180
@@ -41,6 +56,7 @@ def gh_json(*args):
                 detail = (exc.stderr or "GitHub request failed").strip()[:1500]
                 lower = detail.lower()
                 rate_limited = "rate limit" in lower or "http 429" in lower
+                refused = "api rate limit" in lower and "secondary" not in lower
                 transient = (
                     rate_limited
                     or bool(re.search(r"\bhttp 5\d\d\b", lower))
@@ -66,12 +82,31 @@ def gh_json(*args):
                     if isinstance(exc, subprocess.TimeoutExpired)
                     else "GitHub returned invalid JSON"
                 )
+            if refused:
+                if refused_for < REFUSED_LIMIT:
+                    attempt -= 1
+                    refusals += 1
+                    if refusals == REFUSED_QUICK_TRIES:
+                        logging.getLogger(__name__).warning(
+                            "GitHub's hourly allowance is used up; "
+                            "asking again until it returns"
+                        )
+                    slow = refusals >= REFUSED_QUICK_TRIES
+                    delay = REFUSED_SLOW_DELAY if slow else REFUSED_QUICK_DELAY
+                    delay += random.uniform(0, 2)
+                    refused_for += delay
+                    time.sleep(delay)
+                    continue
+                attempt = 4
             # A bounded retry budget must still fail closed when evidence is missing.
             if not transient or attempt == 4:
                 raise EvidenceRequestError(
                     f"GitHub evidence request failed after {attempt} attempt(s): {detail}"
                 ) from exc
-            delay = (30 if rate_limited else 2**attempt) + random.uniform(0, 1)
+            # After a burst limit GitHub asks for a minute, then longer each time.
+            delay = (30 * 2**attempt if rate_limited else 2**attempt) + random.uniform(
+                0, 1
+            )
             logging.getLogger(__name__).warning(
                 "Transient GitHub evidence failure (%s); retry %d/4 in %.1fs",
                 type(exc).__name__,
@@ -103,53 +138,138 @@ def classify(pr, start, end):
     return "follow_up" if merged else "closed_unmerged"
 
 
-def compact_discussions(repo, number):
+COMMENT_PAGE = """
+          nodes { databaseId body createdAt updatedAt url author { login __typename ... on User { name } } }
+          pageInfo { hasNextPage endCursor }"""
+REVIEW_PAGE = """
+          totalCount
+          nodes { databaseId body submittedAt state url commit { oid } author { login __typename ... on User { name } } }
+          pageInfo { hasNextPage endCursor }"""
+COMMIT_PAGE = """
+          nodes { commit { oid committedDate url
+            author { user { login } } committer { user { login } } } }
+          pageInfo { hasNextPage endCursor }"""
+EVENT_TYPES = """[REVIEW_REQUESTED_EVENT,
+          REVIEW_REQUEST_REMOVED_EVENT,HEAD_REF_FORCE_PUSHED_EVENT,
+          READY_FOR_REVIEW_EVENT,CONVERT_TO_DRAFT_EVENT,REOPENED_EVENT]"""
+EVENT_PAGE = """
+          nodes { __typename
+            ... on ReviewRequestedEvent { createdAt actor { login __typename } }
+            ... on ReviewRequestRemovedEvent { createdAt actor { login __typename } }
+            ... on HeadRefForcePushedEvent { createdAt actor { login __typename } }
+            ... on ReadyForReviewEvent { createdAt actor { login __typename } }
+            ... on ConvertToDraftEvent { createdAt actor { login __typename } }
+            ... on ReopenedEvent { createdAt actor { login __typename } }
+          }
+          pageInfo { hasNextPage endCursor }"""
+FIRST_DISCUSSION = (
+    f"comments(first:100) {{{COMMENT_PAGE} }} reviews(first:100) {{{REVIEW_PAGE} }}"
+)
+FIRST_ACTIVITY = (
+    f"state headRefOid commits(first:100) {{{COMMIT_PAGE} }} "
+    f"timelineItems(first:100,itemTypes:{EVENT_TYPES}) {{{EVENT_PAGE} }}"
+)
+# GitHub charges a query by the lists it asks for, at least one point: twenty pull
+# requests in one query cost about what one does.
+PR_BATCH = 20
+
+
+def first_pages(repo, numbers, fields):
+    """Read the first page of many pull requests together, by number.
+
+    A pull request that is missing here is read on its own by the caller, so a batch
+    GitHub cannot answer costs time and never loses evidence.
+    """
+    owner, name = repo.split("/")
+
+    def read(batch):
+        selection = " ".join(
+            f"pr{number}: pullRequest(number:{number}) {{ {fields} }}"
+            for number in batch
+        )
+        try:
+            data = gh_json(
+                "api",
+                "graphql",
+                "-f",
+                "query=query($owner:String!,$name:String!) { "
+                f"repository(owner:$owner,name:$name) {{ {selection} }} }}",
+                "-f",
+                "owner=" + owner,
+                "-f",
+                "name=" + name,
+            )
+        except EvidenceRequestError:
+            data = None
+        if data and not data.get("errors"):
+            found = data["data"]["repository"]
+            return {number: found[f"pr{number}"] for number in batch}
+        # Long discussions can make a query too big to answer; half of it is not.
+        if len(batch) == 1:
+            return {}
+        middle = len(batch) // 2
+        return read(batch[:middle]) | read(batch[middle:])
+
+    # One pull request costs the same alone, so it needs no batch.
+    if len(numbers) < 2:
+        return {}
+    batches = [numbers[i : i + PR_BATCH] for i in range(0, len(numbers), PR_BATCH)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return {
+            number: page
+            for pages in pool.map(read, batches)
+            for number, page in pages.items()
+            if page is not None
+        }
+
+
+def compact_discussions(repo, number, first=None):
     """Page comments/reviews together; fetch inline threads only if reviews exist.
+
+    `first` is this pull request's first page when a batch already read it.
 
     Published inline comments belong to a review. A PR with no reviews cannot have
     published inline review comments; private pending drafts are not report evidence.
     """
     owner, name = repo.split("/")
-    query = """query($owner:String!, $name:String!, $number:Int!,
+    query = f"""query($owner:String!, $name:String!, $number:Int!,
         $commentsCursor:String, $reviewsCursor:String,
-        $commentsEnabled:Boolean!, $reviewsEnabled:Boolean!) {
-      repository(owner:$owner,name:$name) { pullRequest(number:$number) {
-        comments(first:100,after:$commentsCursor) @include(if:$commentsEnabled) {
-          nodes { databaseId body createdAt updatedAt url author { login __typename ... on User { name } } }
-          pageInfo { hasNextPage endCursor }
-        }
-        reviews(first:100,after:$reviewsCursor) @include(if:$reviewsEnabled) {
-          totalCount
-          nodes { databaseId body submittedAt state url commit { oid } author { login __typename ... on User { name } } }
-          pageInfo { hasNextPage endCursor }
-        }
-      } }
-    }"""
+        $commentsEnabled:Boolean!, $reviewsEnabled:Boolean!) {{
+      repository(owner:$owner,name:$name) {{ pullRequest(number:$number) {{
+        comments(first:100,after:$commentsCursor) @include(if:$commentsEnabled) {{{COMMENT_PAGE}
+        }}
+        reviews(first:100,after:$reviewsCursor) @include(if:$reviewsEnabled) {{{REVIEW_PAGE}
+        }}
+      }} }}
+    }}"""
     results = {"comments": [], "reviews": []}
     enabled = {"comments": True, "reviews": True}
     cursors = {}
     review_count = 0
     while any(enabled.values()):
-        args = [
-            "api",
-            "graphql",
-            "-f",
-            "query=" + query,
-            "-f",
-            "owner=" + owner,
-            "-f",
-            "name=" + name,
-            "-F",
-            "number=" + str(number),
-        ]
-        for key in enabled:
-            args += ["-F", key + "Enabled=" + str(enabled[key]).lower()]
-            if cursors.get(key):
-                args += ["-f", key + "Cursor=" + cursors[key]]
-        data = gh_json(*args)
-        if data.get("errors"):
-            raise ValueError(f"Incomplete discussion query for {repo}#{number}")
-        pr = data["data"]["repository"]["pullRequest"]
+        if first is not None:
+            pr, first = first, None
+        else:
+            args = [
+                "api",
+                "graphql",
+                "-f",
+                "query=" + query,
+                "-f",
+                "owner=" + owner,
+                "-f",
+                "name=" + name,
+                "-F",
+                "number=" + str(number),
+            ]
+            for key in enabled:
+                args += ["-F", key + "Enabled=" + str(enabled[key]).lower()]
+                if cursors.get(key):
+                    args += ["-f", key + "Cursor=" + cursors[key]]
+            data = gh_json(*args)
+            if data.get("errors"):
+                raise ValueError(f"Incomplete discussion query for {repo}#{number}")
+            pr = data["data"]["repository"]["pullRequest"]
         if pr is None:
             raise ValueError(f"Missing discussion source {repo}#{number}")
         for key in enabled:
@@ -257,61 +377,52 @@ def compact_discussions(repo, number):
     return results
 
 
-def current_activity(repo, pr):
+def current_activity(repo, pr, first=None):
     """Page current commits and human handoffs separately from dated learning.
 
     Commit dates are not a complete push log; force-push events retain their real
     timestamp. Current discussions are collected before filtering the merge window.
     """
-    query = """query($owner:String!,$name:String!,$number:Int!,
+    query = f"""query($owner:String!,$name:String!,$number:Int!,
         $commitsCursor:String,$eventsCursor:String,
-        $commitsEnabled:Boolean!,$eventsEnabled:Boolean!) {
-      repository(owner:$owner,name:$name) { pullRequest(number:$number) {
+        $commitsEnabled:Boolean!,$eventsEnabled:Boolean!) {{
+      repository(owner:$owner,name:$name) {{ pullRequest(number:$number) {{
         state headRefOid
-        commits(first:100,after:$commitsCursor) @include(if:$commitsEnabled) {
-          nodes { commit { oid committedDate url
-            author { user { login } } committer { user { login } } } }
-          pageInfo { hasNextPage endCursor }
-        }
-        timelineItems(first:100,after:$eventsCursor,itemTypes:[REVIEW_REQUESTED_EVENT,
-          REVIEW_REQUEST_REMOVED_EVENT,HEAD_REF_FORCE_PUSHED_EVENT,
-          READY_FOR_REVIEW_EVENT,CONVERT_TO_DRAFT_EVENT,REOPENED_EVENT])
-          @include(if:$eventsEnabled) {
-          nodes { __typename
-            ... on ReviewRequestedEvent { createdAt actor { login __typename } }
-            ... on ReviewRequestRemovedEvent { createdAt actor { login __typename } }
-            ... on HeadRefForcePushedEvent { createdAt actor { login __typename } }
-            ... on ReadyForReviewEvent { createdAt actor { login __typename } }
-            ... on ConvertToDraftEvent { createdAt actor { login __typename } }
-            ... on ReopenedEvent { createdAt actor { login __typename } }
-          }
-          pageInfo { hasNextPage endCursor }
-        }
-      } }
-    }"""
+        commits(first:100,after:$commitsCursor) @include(if:$commitsEnabled) {{{COMMIT_PAGE}
+        }}
+        timelineItems(first:100,after:$eventsCursor,itemTypes:{EVENT_TYPES})
+          @include(if:$eventsEnabled) {{{EVENT_PAGE}
+        }}
+      }} }}
+    }}"""
     owner, name = repo.split("/")
     events, enabled, cursors = [], {"commits": True, "events": True}, {}
     while any(enabled.values()):
-        args = [
-            "api",
-            "graphql",
-            "-f",
-            "query=" + query,
-            "-f",
-            "owner=" + owner,
-            "-f",
-            "name=" + name,
-            "-F",
-            "number=" + str(pr["number"]),
-        ]
-        for key in enabled:
-            args += ["-F", key + "Enabled=" + str(enabled[key]).lower()]
-            if cursors.get(key):
-                args += ["-f", key + "Cursor=" + cursors[key]]
-        data = gh_json(*args)
-        if data.get("errors"):
-            raise ValueError(f"Incomplete current activity for {repo}#{pr['number']}")
-        current = data["data"]["repository"]["pullRequest"]
+        if first is not None:
+            current, first = first, None
+        else:
+            args = [
+                "api",
+                "graphql",
+                "-f",
+                "query=" + query,
+                "-f",
+                "owner=" + owner,
+                "-f",
+                "name=" + name,
+                "-F",
+                "number=" + str(pr["number"]),
+            ]
+            for key in enabled:
+                args += ["-F", key + "Enabled=" + str(enabled[key]).lower()]
+                if cursors.get(key):
+                    args += ["-f", key + "Cursor=" + cursors[key]]
+            data = gh_json(*args)
+            if data.get("errors"):
+                raise ValueError(
+                    f"Incomplete current activity for {repo}#{pr['number']}"
+                )
+            current = data["data"]["repository"]["pullRequest"]
         if (
             not current
             or current["state"] != "OPEN"
@@ -389,10 +500,12 @@ def current_activity(repo, pr):
     }
 
 
-def event_evidence(repo, number, start, end, *, compact=False, include_current=False):
+def event_evidence(
+    repo, number, start, end, *, compact=False, include_current=False, first=None
+):
     """Retain all discussion channels; never backdate post-cutoff comment text."""
     result = {}
-    bundled = compact_discussions(repo, number) if compact else None
+    bundled = compact_discussions(repo, number, first) if compact else None
     if bundled is not None:
         result["review_snapshot"] = bundled["reviews"]
     current = {}
@@ -521,6 +634,20 @@ def collect(config, start, end, out_dir, *, include_open=False, compact=False):
                     )
                 by_number.update((row["number"], row) for row in rows)
 
+            numbers = sorted(by_number)
+            discussions = (
+                first_pages(repo, numbers, FIRST_DISCUSSION) if compact else {}
+            )
+            activity = (
+                first_pages(
+                    repo,
+                    [n for n in numbers if by_number[n]["state"] == "OPEN"],
+                    FIRST_ACTIVITY,
+                )
+                if include_open
+                else {}
+            )
+
             def enrich(pr):
                 pr = dict(pr)
                 pr.update(
@@ -531,6 +658,7 @@ def collect(config, start, end, out_dir, *, include_open=False, compact=False):
                         end,
                         compact=compact,
                         include_current=include_open and pr["state"] == "OPEN",
+                        first=discussions.get(pr["number"]),
                     )
                 )
                 bucket = classify(pr, start, end)
@@ -552,7 +680,9 @@ def collect(config, start, end, out_dir, *, include_open=False, compact=False):
                             f"PR {pr['number']} head changed during collection; retry"
                         )
                     pr["statusCheckRollup"] = snapshot["statusCheckRollup"]
-                    pr["activity_snapshot"] = current_activity(repo, pr)
+                    pr["activity_snapshot"] = current_activity(
+                        repo, pr, activity.get(pr["number"])
+                    )
                     pr["waiting"] = classify_waiting(
                         pr, instant(pr["activity_snapshot"]["as_of"]), people
                     )

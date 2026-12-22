@@ -345,7 +345,8 @@ inline or file-based value overrides the shared default. Resolved configuration
 snapshots contain the text, so frozen-evidence recovery needs no original prompt file.
 The kit is a repository following promo-videos' `src/learnings/AGENT.md`, such
 as `aviadr1/promo-videos`. `REPOS_READ_TOKEN` must read it, or the caller supplies
-`VIDEOS_READ_TOKEN`.
+`VIDEOS_READ_TOKEN`. Pass `GEMINI_API_KEY` to give the videos a narrator; the kit falls
+back to captions alone when the key is missing or speech fails.
 
 The briefing's `## Learning` section holds one or two `###` lessons from recent
 work, of any kind worth sharing. Examples: a surprising root cause, a distributed
