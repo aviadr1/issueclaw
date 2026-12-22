@@ -207,7 +207,27 @@ comments or commits it rests on. A separate agent later deepens each subsection
 into a short lesson and video and replaces it in place, so keep each one
 self-contained and well sourced. Do not use the phrase "What to fix once".
 
-Look for a lesson in merged PRs from the window and, when the window is thin,
+Look first for a NEW REUSABLE CAPABILITY: something a teammate can pick up now and
+tell their AI coding agent to use, such as a skill or plugin, a shared library or
+CLI, an API, a service, a runner, a shared review or CI check, or an integration.
+It passes only if all of these hold, each with a source:
+- a teammate can use it today, and you can name how to get it (version, install or
+  adoption step, access) and the exact sentence to type to their agent;
+- it works outside the PR that introduced it. How one PR solved its own problem is
+  ordinary engineering, not a capability, however clever the technique;
+- the team already used it on a real problem. Find that use in merged PRs, their
+  shared links, comments or CI runs, and record what the problem was, what the
+  capability did, and what changed as a result, with measured numbers when they
+  exist. NEVER invent or imagine an example. Describe the earliest state honestly if
+  the only real use is the one that motivated building it.
+Look for releases and docs of the team's own tools, PRs that adopt or mention a
+tool, and several PRs that link the same page. When window.video_title_prefix is
+set, start this lesson's heading with exactly that text and put it first; only such
+lessons become videos. If nothing qualifies, write no lesson with that prefix and
+say why in selection-audit.json: no video is better than a false one. Bug-fix
+stories and techniques below stay useful as text lessons without the prefix.
+
+Look for the other lessons in merged PRs from the window and, when the window is thin,
 from the 30-day evidence (label older work as earlier context). A repeated
 problem found in review is strong signal, but most lessons have no review behind
 them. Kinds worth teaching include:
@@ -239,7 +259,8 @@ candidate whose value only makes sense after reading the PR or knowing private
 vocabulary. Preserve this context and problem statement in the lesson draft so the
 video author can teach a standalone story rather than animate unexplained internals.
 
-Rank candidates first by a concrete second use for the team, the importance of the
+A qualifying new capability always ranks first. Rank the other candidates by a
+concrete second use for the team, the importance of the
 invariant or mental model, and how many kinds of work benefit; then by the insight
 in the mechanism. Measurements substantiate performance claims; they are NOT a
 prerequisite for teaching correctness, architecture or a new capability. A domain

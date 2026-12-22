@@ -83,7 +83,7 @@ The selected discount used to disappear when a product card was cloned, so a dis
 
 [Common #21](https://github.com/example/common/pull/21) fixes message loss during a test-client reconnect. Both apps adopted the updated harness in their test configuration. This changes the stand-in server used by tests, not production chat.
 
-The Learning section below explains the failure and the reusable deduplication technique. Those merged changes do not establish recovery of the separate failing mobile run above.
+The Learning section below shows how to use the harness and explains the failure. Those merged changes do not establish recovery of the separate failing mobile run above.
 
 ## In progress
 
@@ -99,9 +99,17 @@ Start with the shared filter, then the regression test, then the detail-view per
 
 ## Learning
 
+### New capability: replay a real disconnect in your own tests
+
+**For you — Use it now:** tell your coding agent, "Use common's reconnect harness to test this screen after a dropped connection." It ships in common 1.8; import `reconnectHarness` from the test package.
+
+**The problem:** announcements sent while a phone was offline went missing in mobile's tests, and nobody could reproduce it on demand. **What it did:** Rae's harness in [common #21](https://github.com/example/common/pull/21) replayed that disconnect. It exposed queued events being skipped, and the same test passed after the fix. [Mobile #31](https://github.com/example/mobile/pull/31) then used it to check its chat screen.
+
+Use it for screens that must catch up after a disconnect. It replaces the chat server in tests, so it says nothing about production delivery.
+
 ### Merged learning: deduplicate replayed events at receipt
 
-**For you — Apply a technique:** when building another replayable consumer, such as a reconnecting notification feed, deduplicate by event identity rather than connection state.
+**For you — Good to know:** a consumer that can receive the same event twice should compare event identity, not connection state.
 
 Rae's [common #21](https://github.com/example/common/pull/21) merged into **main on January 14**. The test harness had skipped queued announcements once a socket connected, although the socket had never received those older events. The fix applies each announcement once, whichever path delivers it first. The PR reports reconnect tests that failed before the fix and passed afterward.
 

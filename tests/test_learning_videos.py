@@ -187,6 +187,58 @@ def test_every_lesson_the_briefing_teaches_is_a_topic_not_only_review_patterns(
     assert [c["url"] for c in cited] == [COMMENT, OTHER]
 
 
+def test_only_lessons_with_the_callers_title_prefix_become_videos(tmp_path):
+    """INVARIANT: with a title prefix, exactly the matching lessons are filmed."""
+    plain = "### A new primitive for retries"
+    marked = "### New capability: retries for every client"
+    briefing(tmp_path, report=REPORT.replace(plain, marked))
+    chosen = lessons.select_topics(tmp_path, 1, title_prefix="new capability:")
+    assert [t["heading"] for t in chosen] == [marked.removeprefix("### ")]
+
+
+def test_no_lesson_with_the_prefix_means_no_video_and_an_unchanged_report(tmp_path):
+    prompt = briefing(tmp_path)
+    runs = []
+    result = lessons.learn(
+        tmp_path,
+        prompt,
+        tmp_path,
+        1,
+        {},
+        run=lambda *args: runs.append(args),
+        title_prefix="New capability:",
+    )
+    assert result == [] and runs == []
+    assert (tmp_path / "report.md").read_text() == REPORT
+
+
+def test_the_title_prefix_reaches_the_writer_and_the_video_step(tmp_path, monkeypatch):
+    prompt = briefing(tmp_path)
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "repos": ["org/repo"],
+                "channel": "C123",
+                "learning_videos": {"title_prefix": "New capability:"},
+            }
+        )
+    )
+    loaded = daily.load_config(config) | {"delivery_format": "canvas"}
+    daily.write_json(tmp_path / "briefing-config.json", loaded)
+    daily.write_json(tmp_path / "delivery.json", {})
+    daily.configure_delivery(tmp_path, loaded)
+    window = json.loads((tmp_path / "window.json").read_text())
+    assert window["video_title_prefix"] == "New capability:"
+    seen = {}
+    monkeypatch.setattr(lessons, "learn", lambda *args, **options: seen.update(options))
+    command = ["daily_briefing", "learn", "--config", str(config)]
+    command += ["--out", str(tmp_path), "--prompt", str(prompt)]
+    monkeypatch.setattr(sys, "argv", [*command, "--videos-dir", str(tmp_path)])
+    daily.main()
+    assert seen["title_prefix"] == "New capability:"
+
+
 def test_a_learning_section_without_subsections_is_one_topic(tmp_path):
     briefing(tmp_path, report="Window\n\n## Learning\n\nOne lesson.\n\n## CI\n\nx\n")
     assert [t["heading"] for t in lessons.select_topics(tmp_path, 5)] == ["Learning"]
