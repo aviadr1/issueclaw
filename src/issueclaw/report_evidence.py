@@ -200,8 +200,8 @@ def first_pages(repo, numbers, fields):
                 "name=" + name,
             )
         except EvidenceRequestError:
-            data = {"errors": True}
-        if not data.get("errors"):
+            data = None
+        if data and not data.get("errors"):
             found = data["data"]["repository"]
             return {number: found[f"pr{number}"] for number in batch}
         # Long discussions can make a query too big to answer; half of it is not.
