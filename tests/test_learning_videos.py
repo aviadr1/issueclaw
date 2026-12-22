@@ -669,6 +669,23 @@ def test_research_failure_preserves_the_handoff_without_starting_authoring(
     assert (tmp_path / "research.md").read_text() == "Pinned evidence already gathered"
 
 
+def test_the_researcher_is_told_where_real_screenshots_are(tmp_path, monkeypatch):
+    """
+    INVARIANT: the researcher gets real paths for where to save screenshots and
+    where the mirrored issues and PRDs are, and the author is told to show them.
+    """
+    prompt = Path(lessons.__file__).parent / "prompts/learning-video.md"
+    prompts = []
+    monkeypatch.setattr(
+        lessons.subprocess, "run", lambda args, **kw: prompts.append(args[2])
+    )
+    lessons.run_agent(prompt, tmp_path, tmp_path / "kit", {})
+    research, author = prompts
+    assert f"{tmp_path.resolve()}/screenshots/" in research
+    assert f"{Path.cwd()}/linear" in research
+    assert '"Proof" in research.md' in author
+
+
 def test_trace_key_is_only_passed_in_environment_and_sessions_are_separate(
     tmp_path, monkeypatch
 ):
