@@ -500,8 +500,10 @@ Optional caller settings under `learning_videos`:
 
 - `title_prefix` (default empty) films only lessons whose heading starts with that
   text, for example `"Capability:"`. The briefing writer sees it as
-  `window.video_title_prefix` and uses it only for a reusable capability with a real,
-  sourced use by the team. Other lessons stay text. A day with no match has no
+  `window.video_title_prefix` and uses it only for a reusable capability. It searches the
+  whole organization for real uses, with `REPOS_READ_TOKEN`, and tells the biggest one. One
+  with no recorded use can still be chosen, because the video is how it gets used; the
+  lesson then says so. Other lessons stay text. A day with no match has no
   lesson video; an open-PR review walkthrough is unaffected.
 - `capability_examples` (default empty) shows the writer what your team means by a reusable
   capability, as `{"name", "kind", "look"}` rows, where `look` says where their docs and

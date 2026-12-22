@@ -46,6 +46,20 @@ Tell the biggest real use, not the easiest to source. List the uses you found in
 across repositories and days, and pick the one a colleague would retell. Lead with
 the strongest true result and never inflate it.
 
+Search hard for those uses: the draft may have missed them. Read the whole PR that introduced
+it, its comments and the CI runs it links. Search the whole organization, including repositories
+of other teams, for its command, older names, package and workflow (`gh search prs --owner`,
+`gh search code --owner`), months back. Look for traces that were removed: labels that start an
+environment are usually taken off before merge, so read the PR timeline
+(`gh api repos/O/R/issues/N/timeline --paginate`) and count the runs of the workflow they start.
+Record each search and what it returned. "I found none" describes your search. Never say a
+capability is unused.
+
+If you find no recorded use, still make the video when the capability is useful: the video is how
+it gets used. Then show the capability itself really working (its own command and output, its
+tests, its demo or docs) and a real job the team has now that it would help with, with its link.
+Say in a caption that this is a job it could do, and never that it already did it.
+
 Find its proof before you write a caption, screenshots first. For every pull request and
 issue in the story, open:
 - the PR's description, comments and review comments;
@@ -72,10 +86,11 @@ You write only the chapters between:
 1. The job: a real one this team had, shown with its real objects (the actual change,
    command, repositories, numbers). Never a made-up scenario. Two captions, only as deep as
    needed to see why anyone would want the capability. If the draft names no real use, find
-   one in merged PRs, shared links or CI runs. If there is none, write video-error.txt
-   instead of inventing one.
+   one in merged PRs, shared links or CI runs. If there is none, use a real job the team has
+   now, and say the capability has not been used on it yet. Never invent either.
 2. What the capability did on that same job, step by step, with its name as the subject of
-   the sentences, including anything it caught or got wrong, and the measured result.
+   the sentences, including anything it caught or got wrong, and the measured result. With no
+   recorded use: what it does, shown on its own real output, and what that would change here.
 
 This is never a bug, its cause and its fix. Read the captions with the name removed: if the
 story still works, it is about a fix, so rewrite it around the capability.

@@ -265,6 +265,8 @@ jobs:
         if: ${{ steps.work.outputs.model == 'true' }}
         env:
           BRIEFING_REVISION_NOTES: ${{ inputs.revision-notes }}
+          # The writer searches every repository for real uses of a capability.
+          GH_TOKEN: ${{ secrets.REPOS_READ_TOKEN }}
           CC_LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
           CC_LANGSMITH_PROJECT: ${{ inputs.langsmith-project }}
           LANGSMITH_WORKSPACE_ID: ${{ inputs.langsmith-workspace-id }}
