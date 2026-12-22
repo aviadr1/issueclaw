@@ -729,14 +729,15 @@ def resume_draft(config, out, pending):
         shutil.copytree(draft, out, dirs_exist_ok=True)
 
 
-def shared_capability_videos(config, state, store):
+def shared_capability_videos(config, state, store, *, preview=False):
     """Capabilities with a video, from this briefing and those it shares memory with.
 
     Another team's memory is read, never written. If it can't be read, the briefing
-    goes on: a repeated video is better than no briefing."""
+    goes on: a repeated video is better than no briefing. A preview has no state of its
+    own, so it reads this briefing's memory the same way."""
     known = [state.get("capability_videos", [])]
     for other in config.get("learning_videos", {}).get("share_memory_with", []):
-        if other["channel"] == config["channel"]:
+        if other["channel"] == config["channel"] and not preview:
             continue
         reader = StateStore(store.repo, other["state_branch"], other["channel"])
         try:
@@ -1861,7 +1862,7 @@ def run():
             args.cutoff,
             save=store.save,
             capability_videos=(
-                [] if args.isolated else shared_capability_videos(config, state, store)
+                shared_capability_videos(config, state, store, preview=args.isolated)
             ),
         )
         return

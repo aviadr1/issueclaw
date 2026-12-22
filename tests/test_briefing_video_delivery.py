@@ -698,6 +698,18 @@ def test_a_capability_gets_one_video_across_days_and_teams(world):
     assert world.state["capability_videos"] == [ours]
 
 
+def test_a_preview_offers_what_the_real_briefing_would(world):
+    theirs = shared_memory(world)
+    ours = {"date": "2026-12-02", "name": "Due", "video": "https://z"}
+    world.others["own"] = {"capability_videos": [ours]}
+    world.run_id, world.out = "444", world.tmp / "preview"
+    assert world.command("prepare", "--isolated")[0] == 0
+    window = json.loads((world.out / "window.json").read_text())
+    assert window["capability_videos"] == [theirs, ours]
+    assert [r["name"] for r in window["capabilities_without_video"]] == ["Runner"]
+    assert world.state is None
+
+
 def test_an_unreadable_neighbour_memory_never_stops_the_briefing(world, capsys):
     shared_memory(world)
 
