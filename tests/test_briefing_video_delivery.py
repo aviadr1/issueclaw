@@ -660,7 +660,7 @@ def shared_memory(world):
     config = {
         **CONFIG,
         "learning_videos": {
-            "capabilities": [
+            "capability_examples": [
                 {"name": name, "kind": "library", "look": "its README"}
                 for name in ("Due", "Runner", "Fan out")
             ],
@@ -682,7 +682,7 @@ def test_a_capability_gets_one_video_across_days_and_teams(world):
     assert world.run("222") == (0, {"delivered": "true", "degraded": ""})
     window = json.loads((world.out / "window.json").read_text())
     assert window["capability_videos"] == [theirs]
-    listed = [row["name"] for row in window["capabilities_without_video"]]
+    listed = [row["name"] for row in window["capability_examples"]]
     assert listed == ["Due", "Runner"]
     assert world.state is not None
     (ours,) = world.state["capability_videos"]
@@ -694,7 +694,7 @@ def test_a_capability_gets_one_video_across_days_and_teams(world):
     assert world.run("333")[0] == 0
     window = json.loads((world.out / "window.json").read_text())
     assert [row["name"] for row in window["capability_videos"]] == ["fan-out", "due"]
-    assert [r["name"] for r in window["capabilities_without_video"]] == ["Runner"]
+    assert [r["name"] for r in window["capability_examples"]] == ["Runner"]
     assert world.state["capability_videos"] == [ours]
 
 
@@ -706,7 +706,7 @@ def test_a_preview_offers_what_the_real_briefing_would(world):
     assert world.command("prepare", "--isolated")[0] == 0
     window = json.loads((world.out / "window.json").read_text())
     assert window["capability_videos"] == [theirs, ours]
-    assert [r["name"] for r in window["capabilities_without_video"]] == ["Runner"]
+    assert [r["name"] for r in window["capability_examples"]] == ["Runner"]
     assert world.state is None
 
 

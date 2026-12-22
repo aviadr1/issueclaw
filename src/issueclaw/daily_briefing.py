@@ -936,8 +936,8 @@ def prepare(
             "previous_reviews": state.get("reviewed_prs", []),
             # kept for good: each capability gets one video, whatever its age
             "capability_videos": list(capability_videos),
-            "capabilities_without_video": lessons.without_video(
-                config.get("learning_videos", {}).get("capabilities", []),
+            "capability_examples": lessons.without_video(
+                config.get("learning_videos", {}).get("capability_examples", []),
                 capability_videos,
             ),
         },

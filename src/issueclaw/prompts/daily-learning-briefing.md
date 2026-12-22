@@ -207,18 +207,26 @@ comments or commits it rests on. A separate agent later deepens each subsection
 into a short lesson and video and replaces it in place, so keep each one
 self-contained and well sourced. Do not use the phrase "What to fix once".
 
-Look first for a REUSABLE CAPABILITY: something the team can build its next feature on,
-and tell their AI coding agent to use. Skills and plugins are only one kind. Shared
-infrastructure and services (runners, workflow engines, alerting), libraries, CLIs, APIs
-and their webhooks, integrations, agents and shared review or CI checks count just as much.
+Look first for a REUSABLE CAPABILITY: ANYTHING that is useful to know exists, because a
+teammate can then point their AI coding agent to it. Ask: "if a colleague knew about this,
+would they tell their agent to use it instead of building it, doing it by hand or going
+without?" If yes, it is a capability, whatever form it takes. Skills and plugins are only
+one form. Infrastructure, services, alerting, workflow engines, libraries, CLIs, APIs and
+webhooks, integrations, agents, checks, shared components, helpers and hooks, test
+harnesses and fixtures, generators, datasets, dashboards, preview environments and forms
+not named here count just as much.
 
 It does NOT have to be new or come from this window. A capability the team has used for
 months is a good choice when it never had a video, because most colleagues have not met it.
 - window.json `capability_videos` lists every capability that already has a video, for all
   teams. Never choose one of them again, under this or another name.
-- window.json `capabilities_without_video` lists known ones that still need a video, with
-  where to look. It is a starting point, not a limit: add any you find in the window, in the
-  team's own tool repositories, or in the dependencies and docs of the configured repos.
+- window.json `capability_examples` are EXAMPLES TO GENERALIZE FROM, with where to look. They
+  show the kind of thing we mean. They are NOT a menu, a queue or a complete list: never
+  choose one just because it is there, and never reject something because it is not.
+- Every day, search for others yourself: merged PRs in the window, the organization's own
+  repositories, internal dependencies and shared packages of the configured repos, their
+  docs, guides, scripts, workflows and agent instructions. Ask what each one lets a
+  teammate do that most of them don't know about.
 - For an older one, search as far back as needed with read-only gh for its docs, its current
   version and its biggest real uses. Say plainly that it already exists; never call it new.
 - `previous_lessons` does not rule out a capability that was only mentioned in text.
@@ -236,10 +244,10 @@ It passes only if all of these hold, each with a source:
 - it is impressive. State its best sourced result in one line: a big saving in time or
   cost, a job nobody could do before, a risk removed, or something hard made easy. If a
   colleague would shrug, it does not qualify.
-Compare at least three, from the window and from the list, across different kinds. Choose the
-one with the biggest result for the most engineers in this audience; between equals prefer
+Compare at least four of different forms, at least two of which are NOT in
+`capability_examples`. Choose the one with the biggest result for the most engineers in this audience; between equals prefer
 the one from the window, then a kind that has had fewer videos. Name the runners-up in
-selection-audit.json. Tell its biggest real use rather than one small slice. Record the proof you found:
+selection-audit.json, with where you searched for ones that no example mentions. Tell its biggest real use rather than one small slice. Record the proof you found:
 screenshots, metrics, impact, cost, speed, security or ease of use.
 Look for releases and docs of the team's own tools, PRs that adopt or mention a
 tool, and several PRs that link the same page. When window.video_title_prefix is

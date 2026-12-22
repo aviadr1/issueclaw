@@ -501,10 +501,11 @@ Optional caller settings under `learning_videos`:
   `window.video_title_prefix` and uses it only for a reusable capability with a real,
   sourced use by the team. Other lessons stay text. A day with no match has no
   lesson video; an open-PR review walkthrough is unaffected.
-- `capabilities` (default empty) lists the reusable things your team already has, as
-  `{"name", "kind", "look"}` rows, where `look` says where their docs and uses are. The
-  writer sees those without a video as `window.capabilities_without_video` and may choose
-  one on any day, however old it is.
+- `capability_examples` (default empty) shows the writer what your team means by a reusable
+  capability, as `{"name", "kind", "look"}` rows, where `look` says where their docs and
+  uses are. They are examples to generalize from, not a menu: the writer must also search
+  for others every day, and compare at least two that are not listed. Rows that already
+  have a video are left out of `window.capability_examples`.
 - `share_memory_with` (default empty) lists other briefings as `{"state_branch", "channel"}`
   rows. A capability any of them has a video about is not chosen again. Their state is
   only read. Listing the briefing itself is harmless, so the list can live in the shared
