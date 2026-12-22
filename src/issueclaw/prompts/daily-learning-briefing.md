@@ -242,12 +242,25 @@ It passes only if all of these hold, each with a source:
   cost, a job nobody could do before, a risk removed, or something hard made easy. If a
   colleague would shrug, it does not qualify.
 
-Then look for how it has been used, with read-only gh. A real use is the best story, so make
-a reasonable effort, not an exhaustive one: skim the PR that introduced it and what that PR
-links, then do a search or two for its name across the organization (`gh search prs --owner ORG
-"NAME"`), because a tool made in one repo is often used in another. Some uses leave little
-trace: a label that starts a private environment, for example, is taken off before merge. Stop
-when you have a good story, or when a few searches find nothing. Open a result before you cite it.
+Then find how it has been used. A real use is the best story, so SEARCH HARD for it, with
+read-only gh, before you compare candidates. The window and the PR that introduced a
+capability are where the search starts. For each capability you seriously consider:
+1. Read that PR to the end, with its comments and review comments, and open the PRs and CI
+   runs it links. The proof is often there.
+2. Search the WHOLE organization, not only your audience's repositories: a tool made in one
+   repo is often used in another. Use `gh search prs --owner ORG "NAME"` and
+   `gh search code --owner ORG "NAME"`. Try its command, its older names, its package, its
+   workflow file, and the thing it is built on.
+3. Go back months, not days. A new command is often the next step of something long in use.
+4. Look for traces that were REMOVED. Labels that turn something on for a PR, such as a
+   private environment, are usually taken off before merge, so a merged PR shows none. Read
+   the history: `gh api repos/O/R/issues/N/timeline --paginate -q '.[]|select(.event=="labeled")|.label.name'`,
+   and count runs of the workflow that label starts: `gh run list -R O/R --workflow FILE --limit 100`.
+5. Look where people and bots say so: PR comments (`gh search prs --owner ORG --match comments
+   "WORDS"` finds what a bot posts when it starts something), tickets in `linear/`, docs.
+GitHub search matches loose words, so open results before you count or cite them.
+Make a reasonable effort, not an exhaustive one: stop when you have a good story, or when a few
+searches find nothing.
 For each use record what the problem was, what the capability did, and what changed as a
 result, with measured numbers when they exist. NEVER invent or imagine a use.
 
@@ -377,7 +390,7 @@ Selection and reviewability (required before drafting Learning):
 - Write selection-audit.json with {"candidates": [{"prs": ["owner/repo#123"],
   "idea": "...", "reuse": "specific second use", "evidence": ["source URLs"],
   "uses_found": ["for a capability: source URL and what it did there"],
-  "searched": "for a capability: where you looked for uses, in one line",
+  "searched": ["for a capability: each search you ran for uses, and its number of results"],
   "tradeoff": "when this does not apply", "decision": "selected|rejected",
   "reason": "why this beats/loses to the alternatives"}],
   "decision_summary": "strongest objection and resulting decisions"}.
