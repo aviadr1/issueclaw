@@ -79,7 +79,8 @@ their runtime versions separately when comparing results.
 The small `briefing-replay-results` artifact preserves metrics, the report, Slack
 summary, runtime provenance and remote trace verification independently of the
 full `briefing-replay` artifact. The latter contains evidence and transcripts but
-excludes transient `langsmith_queue` files that can disappear during upload.
+excludes the tracing plugin's `langsmith_*` directories, whose files can disappear
+during upload.
 
 Compare reports blind to variant and cost. Check factual status, merge versus
 rollout, prerequisites, waiting ownership, actual CI coverage, relevance, citations,

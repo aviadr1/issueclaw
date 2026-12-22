@@ -166,5 +166,5 @@ jobs:
           name: briefing-replay
           path: |
             /tmp/briefing-replay/
-            !/tmp/briefing-replay/**/langsmith_queue/**
+            !/tmp/briefing-replay/**/langsmith_*/**
           retention-days: 90
