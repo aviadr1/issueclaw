@@ -124,8 +124,11 @@ def test_learn_keeps_the_lesson_and_its_video(tmp_path):
     assert lessons.learn(tmp_path, prompt, tmp_path, 1, {}, run=pytest.fail) == found
 
 
-@pytest.mark.parametrize("failed", [False, True])
-def test_parallel_lessons_own_their_kit_and_preserve_results(tmp_path, failed):
+@pytest.mark.parametrize(
+    "failure",
+    [None, subprocess.CalledProcessError(1, "agent"), AttributeError("unexpected")],
+)
+def test_parallel_lessons_own_their_kit_and_preserve_results(tmp_path, failure):
     prompt = briefing(tmp_path)
     kit = tmp_path / "kit"
     registry = Path("src/learnings/registry.ts")
@@ -137,13 +140,13 @@ def test_parallel_lessons_own_their_kit_and_preserve_results(tmp_path, failed):
         (videos / registry).write_text(directory.name)
         both_written.wait()
         assert (videos / registry).read_text() == directory.name
-        if failed and directory.name == "1":
-            raise subprocess.CalledProcessError(1, "agent")
+        if failure and directory.name == "1":
+            raise failure
         agent()(prompt, directory, videos, env, instructions)
 
     found = lessons.learn(tmp_path, prompt, kit, 2, {}, run=generate, workers=2)
 
-    assert [row["n"] for row in found] == ([2] if failed else [1, 2])
+    assert [row["n"] for row in found] == ([2] if failure else [1, 2])
     assert json.loads((tmp_path / "learnings.json").read_text()) == found
     assert (kit / registry).read_text() == "original"
     for n in (1, 2):

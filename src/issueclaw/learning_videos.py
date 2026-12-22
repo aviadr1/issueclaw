@@ -464,7 +464,7 @@ def _learn_topic(
         note = f"agent exited with {error.returncode}; see agent.log"
         (directory / "error.txt").write_text(note + "\n")
         return None
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except Exception as error:  # one lesson's failure must never lose another's
         note = f"{type(error).__name__}: {str(error)[:500]}"
         (directory / "error.txt").write_text(note + "\n")
         return None

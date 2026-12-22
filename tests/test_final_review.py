@@ -105,6 +105,18 @@ def test_lead_reads_of_every_final_filmstrip_complete_the_review(rendered):
     assert inspect_final_review(directory)["status"] == "complete"
 
 
+@pytest.mark.parametrize("message", ["This command was refused.", None, []])
+def test_events_without_a_model_message_do_not_affect_the_review(rendered, message):
+    """
+    INVARIANT: only model turns count as review evidence. Any other event in the log,
+    such as a refused command, leaves a complete review complete.
+    """
+    directory, paths, events = rendered
+    refused = {"type": "system", "subtype": "permission_denied", "message": message}
+    write_log(directory, [refused, *events, refused, *reads(directory, paths)])
+    assert inspect_final_review(directory)["status"] == "complete"
+
+
 @pytest.mark.parametrize(
     "broken", ["failed_read", "text_read", "worker_reads", "unread_sheet", "too_early"]
 )
