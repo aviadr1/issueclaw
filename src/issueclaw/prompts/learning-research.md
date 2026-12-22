@@ -38,10 +38,29 @@ AI coding agent (no flags; the agent looks those up), what you get, where to get
 when to use it and when not to.
 
 Tell the biggest real use, not the easiest to source. List the uses you found in research.md,
-across repositories and days, and pick the one a colleague would retell. Collect its proof:
-screenshots, before and after numbers, impact, cost, speed, security, ease of use. Lead with
-the strongest true result and never inflate it. If nothing about it would impress a
-colleague, write video-error.txt saying so: no video is better than a dull one.
+across repositories and days, and pick the one a colleague would retell. Lead with
+the strongest true result and never inflate it.
+
+Find its proof before you write a caption, screenshots first. For every pull request and
+issue in the story, open:
+- the PR's description, comments and review comments;
+- the linked issues, their parent issues, and the linked PRDs or the PRDs of the same project;
+- linked pages: Claude or ChatGPT artifacts, previews, reports, dashboards.
+Download every useful picture to {learning_dir}/screenshots/ and open each one with Read. The
+skill's "Find the proof" section has the exact commands for private GitHub pictures, Linear
+pictures and pages; the copy of our Linear issues and documents is in {repository_dir}/linear.
+An empty first PR is the start of the search, not the end.
+Look as well for who uses it and how often, its impact, numbers before and after, bugs it caught
+or fixed, systems it built, cost, speed, security and ease of use.
+Put a "Proof" section in research.md with a line for each kind: what you found and its link, or
+where you looked and found nothing. List each kept screenshot there with its file, what it
+shows, its link, and the part to crop to. In script.json, name the screenshot in the "shows" of
+the chapter that uses it, and write that chapter's caption about what the viewer sees in it.
+When a real screenshot exists, at least one chapter must show it. Never keep one with a
+customer's or guest's personal details or a key unless that part can be cropped away.
+
+If nothing about the capability would impress a colleague, write video-error.txt saying so:
+no video is better than a dull one.
 Our use is the proof, not the point: "jobs" and "fits" say where other engineers can use it.
 
 You write only the chapters between:

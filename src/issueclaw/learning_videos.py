@@ -183,6 +183,7 @@ def run_agent(prompt, directory, videos, env, instructions=""):
         text = prompt.read_text().format(
             learning_dir=directory.resolve(),
             videos_dir=videos.resolve(),
+            repository_dir=Path.cwd(),
             quality_validator=trace.__file__,
             final_review_validator=final_review.__file__,
         )

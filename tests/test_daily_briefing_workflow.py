@@ -515,18 +515,19 @@ def test_the_preflight_asks_the_cheapest_model():
     assert "haiku" in briefing_preflight.MODEL
 
 
-def test_the_narrator_key_is_optional_and_reaches_only_the_video_step():
+@pytest.mark.parametrize("key", ["GEMINI_API_KEY", "LINEAR_API_KEY"])
+def test_the_video_keys_are_optional_and_reach_only_the_video_step(key):
     """
-    INVARIANT: a caller without a speech key still gets briefings, and the key is
-    never exposed to the steps that write, publish or comment.
+    INVARIANT: a caller without the key still gets briefings, and it is never
+    exposed to the steps that write, publish or comment.
     """
-    secret = WORKFLOW[True]["workflow_call"]["secrets"]["GEMINI_API_KEY"]
+    secret = WORKFLOW[True]["workflow_call"]["secrets"][key]
     assert secret["required"] is False
     users = [
         step.get("name")
         for job in JOBS.values()
         for step in job.get("steps", [])
-        if "GEMINI_API_KEY" in str(step)
+        if key in str(step)
     ]
     assert users == ["Research and render the lesson plus PR review walkthrough"]
-    assert all("GEMINI" not in str(job.get("env")) for job in JOBS.values())
+    assert all(key not in str(job.get("env")) for job in JOBS.values())

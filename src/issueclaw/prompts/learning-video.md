@@ -53,6 +53,9 @@ repair the affected chapter. Keep the context focused on evidence and the video.
    Never build a many-point simulation or decorative cast.
    For a capability lesson, show the real objects from research.md: the actual diff
    lines, commands, PR numbers, repositories and results. Do not swap in invented ones.
+   Show the real screenshots listed under "Proof" in research.md, large and cropped to what
+   the caption talks about, as AGENT.md's "Real screenshots" section explains. Open each one
+   first. If you leave one out, say why in qa.md. Never draw an imitation of a screenshot.
    Build EVERY stack with stackInPanel, including the shared cast: collect all
    planned token visitors and label/tag changes before sizing it. The first-chapter
    check must include the longest planned labels/tags, even when they appear later.
