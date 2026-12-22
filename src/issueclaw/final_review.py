@@ -106,7 +106,9 @@ def review_calls(directory):
                             if isinstance(end_time, (int, float))
                             else timestamp(event.get("timestamp"))
                         )
-            content = event.get("message", {}).get("content", [])
+            # Some system events, such as a refused command, carry plain text here.
+            message = event.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
             for block in content if isinstance(content, list) else []:
                 if not isinstance(block, dict):
                     continue
